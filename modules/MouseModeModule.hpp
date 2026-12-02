@@ -22,11 +22,14 @@
  * 安卓端据此自动切换 Desktop（绝对坐标）与 Relative（增量）模式。
  *
  * 判定依据（按优先级）：
- *   1. GetCursorInfo 显示 CURSOR_SHOWING 位已清 —— 游戏隐藏了光标；
+ *   1. 全屏应用（QUNS_BUSY / QUNS_RUNNING_D3D_FULL_SCREEN）且
+ *      GetCursorInfo 的 CURSOR_SHOWING 位已清 —— 游戏隐藏了光标；
  *   2. GetClipCursor 的裁剪矩形明显小于前台窗口所在显示器
  *      —— 游戏把指针锁在客户区里；
- *   3. 光标状态读不到时，才退回 SHQueryUserNotificationState 的
- *      QUNS_BUSY / QUNS_RUNNING_D3D_FULL_SCREEN 兜底。
+ *   3. 光标可见且未被裁剪 —— 绝对模式，不受全屏标志影响；
+ *   4. 非全屏环境光标隐藏按桌面处理 —— 桌面上的隐藏多是 Windows 的
+ *      "键入时隐藏指针"，不能据此暂停本地光标；
+ *   5. 光标状态读不到时，才退回全屏标志兜底。
  *
  * 光标可见且未被裁剪时一律建议绝对模式 —— QUNS 全屏标志对任务视图、
  * 游戏内菜单、无边框全屏都会误报，而"用户看得到光标"是可直接感知的事实。

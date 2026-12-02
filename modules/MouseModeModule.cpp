@@ -183,9 +183,9 @@ MouseModeLogic::Signals MouseModeModule::ProbeSignals(std::string *outFgTag)
         }
     }
 
-    // 3. 兜底：在读不到光标状态时才参考全屏标志。
-    //    QUNS 对任务视图、游戏内菜单、无边框全屏都会误报，光标可见时不可信。
-    if (!signals.cursorStateKnown)
+    // 3. 光标隐藏时要结合全屏状态区分"游戏捕获指针"与桌面"键入时隐藏指针"；
+    //    光标状态读不到时则作为兜底。光标可见且可信时跳过这次 shell 调用。
+    if (signals.cursorHidden || !signals.cursorStateKnown)
     {
         QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
         if (SUCCEEDED(SHQueryUserNotificationState(&quns)))

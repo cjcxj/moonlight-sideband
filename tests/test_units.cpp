@@ -557,16 +557,29 @@ static void TestMouseModeLogic()
         CHECK_EQ_STR(ReasonName(d.reason), "fullscreen");
     }
 
-    // 光标信号各自都能触发相对模式
+    // 全屏应用隐藏光标 -> 相对（游戏捕获指针的典型行为）
     {
         Signals s;
         s.cursorStateKnown = true;
+        s.fullscreenApp = true;
         s.cursorHidden = true;
         Decision d = Decide(s);
         CHECK(d.mode == Mode::Relative);
         CHECK(d.reason == Reason::CursorHidden);
         CHECK_EQ_STR(ReasonName(d.reason), "cursor_hidden");
     }
+
+    // 非全屏环境隐藏光标（Windows"键入时隐藏指针"）-> 绝对，不能暂停本地光标
+    {
+        Signals s;
+        s.cursorStateKnown = true;
+        s.cursorHidden = true;
+        Decision d = Decide(s);
+        CHECK(d.mode == Mode::Absolute);
+        CHECK(d.reason == Reason::None);
+    }
+
+    // 光标裁剪 -> 相对，不需要全屏（窗口化游戏锁指针）
     {
         Signals s;
         s.cursorStateKnown = true;
@@ -577,7 +590,16 @@ static void TestMouseModeLogic()
         CHECK_EQ_STR(ReasonName(d.reason), "cursor_clipped");
     }
 
-    // 优先级：光标隐藏 > 光标裁剪 > 全屏兜底
+    // 非全屏隐藏 + 裁剪 -> 仍是相对（裁剪优先）
+    {
+        Signals s;
+        s.cursorStateKnown = true;
+        s.cursorHidden = true;
+        s.cursorClipped = true;
+        CHECK(Decide(s).reason == Reason::CursorClipped);
+    }
+
+    // 优先级：全屏+隐藏 > 裁剪 > 全屏兜底
     {
         Signals s;
         s.cursorStateKnown = true;
@@ -592,13 +614,6 @@ static void TestMouseModeLogic()
         s.fullscreenApp = true;
         s.cursorClipped = true;
         CHECK(Decide(s).reason == Reason::CursorClipped);
-    }
-    {
-        Signals s;
-        s.cursorStateKnown = true;
-        s.cursorHidden = true;
-        s.cursorClipped = true;
-        CHECK(Decide(s).reason == Reason::CursorHidden);
     }
 
     // 裁剪阈值：全屏/只差任务栏不算裁剪，明显更小才算
