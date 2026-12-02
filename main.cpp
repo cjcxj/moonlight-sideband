@@ -5,6 +5,7 @@
  *   - CursorModule:  光标捕获与广播（兼容原 windows-cursor-streamer 协议）
  *   - DisplayModule: 显示器控制
  *   - AudioModule:   声音输出设备 / 音量 / 静音
+ *   - MouseModeModule: 绝对/相对鼠标模式建议
  *   - 未来模块...
  *
  * 兼容性：与原 CursorMonitor.exe 二进制兼容，
@@ -23,6 +24,7 @@
  *   CursorModule  —— 工作线程 / 文本光标线程 / 钩子消息循环线程
  *   DisplayModule —— 监控线程（每 2 秒轮询 + hash 比较，事件可提前唤醒）
  *   AudioModule   —— 监控线程（同上，轮询输出设备/音量/默认设备状态）
+ *   MouseModeModule —— 监控线程（每 500ms 识别全屏/指针捕获特征）
  */
 
 // NOMINMAX / WIN32_LEAN_AND_MEAN / _WIN32_WINNT 等
@@ -50,6 +52,7 @@
 #include "modules/CursorModule.hpp"
 #include "modules/DisplayModule.hpp"
 #include "modules/AudioModule.hpp"
+#include "modules/MouseModeModule.hpp"
 
 namespace
 {
@@ -244,6 +247,7 @@ int main(int, char *[])
         server, cfg.caretAllowImeFallback, cfg.caretAllowControlBox));
     server.RegisterModule(std::make_unique<DisplayModule>(server));
     server.RegisterModule(std::make_unique<AudioModule>(server));
+    server.RegisterModule(std::make_unique<MouseModeModule>(server));
     server.StartModules();
 
     // === 托盘图标 + 隐藏窗口（主线程跑消息循环）===

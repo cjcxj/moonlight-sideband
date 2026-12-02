@@ -26,6 +26,7 @@ set(SOURCES
     modules/cursor/CaretEngine.cpp
     modules/DisplayModule.cpp
     modules/AudioModule.cpp
+    modules/MouseModeModule.cpp
 )
 
 add_executable(moonlight_sideband ${SOURCES})

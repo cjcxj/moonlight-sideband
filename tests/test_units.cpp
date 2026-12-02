@@ -12,6 +12,7 @@
 
 #include "Json.hpp"
 #include "SidebandProtocol.hpp"
+#include "MouseModeLogic.hpp"
 #include "cursor/CaretLogic.hpp"
 
 #include <cstdio>
@@ -518,6 +519,74 @@ static void TestCandidateWindowRectValidation()
     CHECK(r.CenterY() == 230);
 }
 
+static void TestMouseModeLogic()
+{
+    using namespace MouseModeLogic;
+
+    std::printf("鼠标绝对/相对模式判定\n");
+
+    // 桌面常规状态 -> 绝对
+    {
+        Decision d = Decide({});
+        CHECK(d.mode == Mode::Absolute);
+        CHECK(d.reason == Reason::None);
+        CHECK_EQ_STR(ModeName(d.mode), "absolute");
+        CHECK_EQ_STR(ReasonName(d.reason), "desktop");
+    }
+
+    // 三个信号各自都能触发相对模式
+    {
+        Signals s;
+        s.fullscreenApp = true;
+        Decision d = Decide(s);
+        CHECK(d.mode == Mode::Relative);
+        CHECK(d.reason == Reason::Fullscreen);
+        CHECK_EQ_STR(ModeName(d.mode), "relative");
+        CHECK_EQ_STR(ReasonName(d.reason), "fullscreen");
+    }
+    {
+        Signals s;
+        s.cursorHidden = true;
+        Decision d = Decide(s);
+        CHECK(d.mode == Mode::Relative);
+        CHECK(d.reason == Reason::CursorHidden);
+        CHECK_EQ_STR(ReasonName(d.reason), "cursor_hidden");
+    }
+    {
+        Signals s;
+        s.cursorClipped = true;
+        Decision d = Decide(s);
+        CHECK(d.mode == Mode::Relative);
+        CHECK(d.reason == Reason::CursorClipped);
+        CHECK_EQ_STR(ReasonName(d.reason), "cursor_clipped");
+    }
+
+    // 优先级：全屏 > 光标隐藏 > 光标裁剪
+    {
+        Signals s;
+        s.fullscreenApp = true;
+        s.cursorHidden = true;
+        s.cursorClipped = true;
+        CHECK(Decide(s).reason == Reason::Fullscreen);
+    }
+    {
+        Signals s;
+        s.cursorHidden = true;
+        s.cursorClipped = true;
+        CHECK(Decide(s).reason == Reason::CursorHidden);
+    }
+
+    // 裁剪阈值：全屏/只差任务栏不算裁剪，明显更小才算
+    CHECK(!IsClipSignificantlySmaller(1920, 1080, 1920, 1080));
+    CHECK(!IsClipSignificantlySmaller(1920, 1040, 1920, 1080));  // 96% 面积
+    CHECK(!IsClipSignificantlySmaller(1900, 1080, 1920, 1080));  // 98.9%
+    CHECK(IsClipSignificantlySmaller(1280, 720, 1920, 1080));    // 44%
+    CHECK(IsClipSignificantlySmaller(1500, 900, 1920, 1080));    // 65%
+    CHECK(!IsClipSignificantlySmaller(0, 0, 1920, 1080));
+    CHECK(!IsClipSignificantlySmaller(-1, 720, 1920, 1080));
+    CHECK(!IsClipSignificantlySmaller(1280, 720, 0, 1080));
+}
+
 int main()
 {
     std::printf("=== moonlight-sideband 单元测试 ===\n");
@@ -535,6 +604,7 @@ int main()
     TestCaretPublishAndProtocol();
     TestUiaFocusResolutionAndValidationBounds();
     TestCandidateWindowRectValidation();
+    TestMouseModeLogic();
 
     std::printf("=== %d 项检查, %d 项失败 ===\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

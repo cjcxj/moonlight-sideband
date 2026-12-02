@@ -31,7 +31,7 @@ namespace Cmd {
 
     // === 通用 ===
     constexpr uint32_t HEARTBEAT = 1;   // 双向, 空 payload（收到即原样回一条）
-    constexpr uint32_t HELLO = 3;       // 双向, JSON: {"proto_ver":1,"caps":["cursor","display"]}
+    constexpr uint32_t HELLO = 3;       // 双向, JSON: {"proto_ver":1,"caps":["cursor","display","audio","caret_ext","mouse_mode"]}
 
     // === 认证（分级授权）===
     // 光标推送、显示器列表/模式查询等只读操作**不需要**认证，
@@ -79,6 +79,11 @@ namespace Cmd {
     // 扩展文本光标状态推送（PC -> Android，仅对在 HELLO 中声明 "caret_ext":true 的客户端下发）
     // JSON: {"y":0..10000|-1,"x":0..10000|-1,"w":px,"h":px,"src":int,"conf":int,"comp":bool,"pwd":bool,"ctrl_bottom":0..10000|-1}
     constexpr uint32_t TEXT_CURSOR_EXT = 102;
+    // 鼠标模式建议推送（PC -> Android，仅对在 HELLO 中声明 "mouse_mode":true 的客户端下发）
+    // JSON: {"mode":"absolute"|"relative","reason":"desktop"|"fullscreen"|"cursor_hidden"|"cursor_clipped"}
+    // 服务端只做"识别"：前台全屏/D3D 全屏、光标被隐藏或被裁剪 → 建议 relative；
+    // 其余桌面状态 → 建议 absolute。安卓端据此自动切换 Desktop（绝对坐标）与增量模式。
+    constexpr uint32_t MOUSE_MODE_HINT = 103;
 }
 
 // === 协议包构造辅助 ===

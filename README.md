@@ -5,7 +5,8 @@
 1. **光标服务**（兼容原 [windows-cursor-streamer](../windows-cursor-streamer) 协议）
 2. **显示器控制**（枚举 / 切换 / 分辨率 / 刷新率 / 缩放）
 3. **声音输出控制**（枚举输出设备 / 切换默认输出 / 音量 / 静音）
-4. **更多功能**（模块化扩展）
+4. **鼠标模式建议**（识别全屏游戏 / 指针捕获，建议安卓端用绝对或相对模式）
+5. **更多功能**（模块化扩展）
 
 ## 设计原则
 
@@ -109,6 +110,8 @@ Hash != 0xFFFFFFFF
 | 36 | 音频状态变化推送 | PC→Android | JSON | - | ✅ |
 | 20-24 | Sunshine 配置 | 双向 | JSON | 是 | 计划 |
 | 100+ | 用户扩展 | 双向 | 任意 | - | - |
+| 102 | 扩展文本光标推送 | PC→Android | JSON（需 HELLO `caret_ext`） | - | ✅ |
+| 103 | 鼠标模式建议 | PC→Android | JSON: `{"mode":"absolute"\|"relative","reason":"desktop"\|"fullscreen"\|"cursor_hidden"\|"cursor_clipped"}`（需 HELLO `mouse_mode`） | - | ✅ |
 
 未通过认证却发送需认证指令时，服务端回一条 `CmdID=5`、
 payload 为 `{"ok":false,"error":"unauthorized","cmd":<原指令>}` 的响应（`ReqID` 原样带回）。
@@ -168,6 +171,18 @@ payload 为 `{"ok":false,"error":"unauthorized","cmd":<原指令>}` 的响应（
 **已知限制**：
 - 只列"已启用"的输出设备；被禁用的设备要到 Windows 声音面板里先启用
 - 改的是**整台机器**的默认输出，不是只对本串流会话生效（Windows 没有后者这种 API）
+
+### MouseModeModule ✅
+识别当前应该用绝对模式（桌面）还是相对模式（游戏捕获指针），通过 CmdID=103
+推给声明了 `"mouse_mode":true` 的客户端；未声明的老客户端不受影响。服务端只给建议，
+不注入鼠标，最终切换由安卓端执行。
+- 每 500ms 轮询三个信号，任一命中即建议 `relative`：
+  - `SHQueryUserNotificationState` 返回 `QUNS_BUSY` / `QUNS_RUNNING_D3D_FULL_SCREEN`
+  - `GetCursorInfo` 的 `CURSOR_SHOWING` 位已清（应用隐藏了光标）
+  - `GetClipCursor` 的裁剪矩形面积 ≤ 显示器 90% 且至少一维 ≤ 95%
+- 前台是桌面/任务栏、或没有前台窗口（锁屏/UAC 安全桌面）时保持 `absolute`
+- 同一模式连续两轮（约 1 秒）才确认，避免菜单/拖拽造成的瞬时裁剪来回切换
+- 模式变化时推送；新客户端连上约 1 秒后（等 HELLO 能力声明）补推一次当前建议
 
 ### 未来模块 💡
 - `SunshineModule` - 通过本地 `sunshine.conf` 读写配置
