@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <string>
 #include <thread>
 
 /**
@@ -27,7 +28,9 @@
  *   3. GetClipCursor 的裁剪矩形明显小于前台窗口所在显示器
  *      —— 游戏把指针锁在客户区里。
  *
- * 前台是桌面/任务栏、没有前台窗口（锁屏/UAC 安全桌面）时一律按绝对模式处理。
+ * 前台是桌面/任务栏/任务视图等 shell 表面、没有前台窗口（锁屏/UAC 安全桌面）
+ * 时一律按绝对模式处理 —— 任务视图是用绝对坐标点窗口的场景，不能因为
+ * 底层全屏游戏让 QUNS 保持 BUSY 就建议相对。
  * 轮询 500ms，同一模式连续两轮才确认，避免菜单/拖拽造成的瞬时裁剪来回切换。
  */
 class MouseModeModule : public ISidebandModule
@@ -61,6 +64,6 @@ private:
     void MonitorLoop();
     void RequestInitialPush();
 
-    static MouseModeLogic::Signals ProbeSignals();
+    static MouseModeLogic::Signals ProbeSignals(std::string *outFgTag = nullptr);
     static bool IsDesktopShellWindow(HWND hwnd);
 };

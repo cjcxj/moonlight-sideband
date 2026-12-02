@@ -1,6 +1,7 @@
 #include "MouseModeModule.hpp"
 
 #include "Logger.hpp"
+#include "Win32Util.hpp"
 
 #include <shellapi.h>
 
@@ -19,6 +20,48 @@ constexpr int kStablePolls = 2;
 
 // 新客户端连接后等待 HELLO 能力声明的时间。
 constexpr auto kInitialPushDelay = std::chrono::seconds(1);
+
+// 窗口所属进程的 exe 文件名（不含路径）。查询失败返回空串。
+std::wstring ProcessExeName(HWND hwnd)
+{
+    wchar_t exe[MAX_PATH] = {};
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid)
+    {
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (hProc)
+        {
+            DWORD len = (DWORD)(sizeof(exe) / sizeof(exe[0]));
+            if (QueryFullProcessImageNameW(hProc, 0, exe, &len))
+            {
+                if (len < (DWORD)(sizeof(exe) / sizeof(exe[0])))
+                    exe[len] = L'\0';
+                else
+                    exe[sizeof(exe) / sizeof(exe[0]) - 1] = L'\0';
+            }
+            else
+            {
+                exe[0] = L'\0';
+            }
+            CloseHandle(hProc);
+        }
+    }
+
+    const wchar_t *base = wcsrchr(exe, L'\\');
+    return base ? base + 1 : exe;
+}
+
+std::string WindowTag(HWND hwnd)
+{
+    if (!hwnd)
+        return "<无前台窗口>";
+
+    wchar_t cls[64] = {};
+    GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0])));
+    return Win32Util::WideToUtf8(ProcessExeName(hwnd)) + "|" +
+           Win32Util::WideToUtf8(cls);
+}
 } // namespace
 
 MouseModeModule::MouseModeModule(SidebandServer &server)
@@ -78,22 +121,39 @@ void MouseModeModule::RequestInitialPush()
 bool MouseModeModule::IsDesktopShellWindow(HWND hwnd)
 {
     wchar_t cls[64] = {};
-    if (!GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0]))))
-        return false;
+    if (GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0]))))
+    {
+        if (wcscmp(cls, L"Progman") == 0 ||
+            wcscmp(cls, L"WorkerW") == 0 ||
+            wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+            wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0)
+        {
+            return true;
+        }
+    }
 
-    return wcscmp(cls, L"Progman") == 0 ||
-           wcscmp(cls, L"WorkerW") == 0 ||
-           wcscmp(cls, L"Shell_TrayWnd") == 0 ||
-           wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0;
+    // Win11 的任务视图（Win+Tab）等 shell 表面是 explorer 托管的 XAML 岛
+    //（XamlExplorerHostIslandWindow）。盖在全屏游戏上时 QUNS 仍是 BUSY，
+    // 只按窗口类排除会把它误判成"全屏应用"，手机端于是在切换窗口时继续
+    // 发相对增量、点不中目标。类名随系统版本变，按进程名认更稳。
+    const std::wstring exe = ProcessExeName(hwnd);
+    return lstrcmpiW(exe.c_str(), L"explorer.exe") == 0 ||
+           lstrcmpiW(exe.c_str(), L"ShellExperienceHost.exe") == 0 ||
+           lstrcmpiW(exe.c_str(), L"StartMenuExperienceHost.exe") == 0 ||
+           lstrcmpiW(exe.c_str(), L"SearchHost.exe") == 0;
 }
 
-MouseModeLogic::Signals MouseModeModule::ProbeSignals()
+MouseModeLogic::Signals MouseModeModule::ProbeSignals(std::string *outFgTag)
 {
     MouseModeLogic::Signals signals;
 
     HWND fg = GetForegroundWindow();
-    // 没有前台窗口（锁屏 / UAC 安全桌面）或前台就是桌面本身：
-    // 没有"应用捕获指针"这回事，保持绝对模式。
+    if (outFgTag)
+        *outFgTag = WindowTag(fg);
+
+    // 没有前台窗口（锁屏 / UAC 安全桌面）或前台就是桌面/shell 表面
+    //（桌面、任务栏、任务视图、开始菜单）：没有"应用捕获指针"这回事，
+    // 保持绝对模式。
     if (!fg || IsDesktopShellWindow(fg))
         return signals;
 
@@ -147,7 +207,8 @@ void MouseModeModule::MonitorLoop()
     {
         try
         {
-            const MouseModeLogic::Signals signals = ProbeSignals();
+            std::string fgTag;
+            const MouseModeLogic::Signals signals = ProbeSignals(&fgTag);
             const MouseModeLogic::Decision decision = MouseModeLogic::Decide(signals);
             const int mode = (int)decision.mode;
 
@@ -189,14 +250,14 @@ void MouseModeModule::MonitorLoop()
                     Logger::Get().Info("MouseModeModule: 建议 ",
                                        MouseModeLogic::ModeName(decision.mode),
                                        " 模式 (", MouseModeLogic::ReasonName(decision.reason),
-                                       ")");
+                                       ")，前台 ", fgTag);
                 }
                 else
                 {
                     Logger::Get().Debug("MouseModeModule: 当前建议 ",
                                         MouseModeLogic::ModeName(decision.mode),
                                         " (", MouseModeLogic::ReasonName(decision.reason),
-                                        ")，暂无客户端");
+                                        ")，前台 ", fgTag, "，暂无客户端");
                 }
             }
         }
