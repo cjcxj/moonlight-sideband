@@ -21,16 +21,17 @@
  * 把建议通过 CmdID=103 推给在 HELLO 中声明 "mouse_mode":true 的客户端。
  * 安卓端据此自动切换 Desktop（绝对坐标）与 Relative（增量）模式。
  *
- * 判定依据（只要命中就建议相对）：
- *   1. SHQueryUserNotificationState 返回 QUNS_BUSY / QUNS_RUNNING_D3D_FULL_SCREEN
- *      —— 全屏独占或 D3D 全屏应用；
- *   2. GetCursorInfo 显示 CURSOR_SHOWING 位已清 —— 游戏隐藏了光标；
- *   3. GetClipCursor 的裁剪矩形明显小于前台窗口所在显示器
- *      —— 游戏把指针锁在客户区里。
+ * 判定依据（按优先级）：
+ *   1. GetCursorInfo 显示 CURSOR_SHOWING 位已清 —— 游戏隐藏了光标；
+ *   2. GetClipCursor 的裁剪矩形明显小于前台窗口所在显示器
+ *      —— 游戏把指针锁在客户区里；
+ *   3. 光标状态读不到时，才退回 SHQueryUserNotificationState 的
+ *      QUNS_BUSY / QUNS_RUNNING_D3D_FULL_SCREEN 兜底。
  *
+ * 光标可见且未被裁剪时一律建议绝对模式 —— QUNS 全屏标志对任务视图、
+ * 游戏内菜单、无边框全屏都会误报，而"用户看得到光标"是可直接感知的事实。
  * 前台是桌面/任务栏/任务视图等 shell 表面、没有前台窗口（锁屏/UAC 安全桌面）
- * 时一律按绝对模式处理 —— 任务视图是用绝对坐标点窗口的场景，不能因为
- * 底层全屏游戏让 QUNS 保持 BUSY 就建议相对。
+ * 时同样按绝对模式处理。
  * 轮询 500ms，同一模式连续两轮才确认，避免菜单/拖拽造成的瞬时裁剪来回切换。
  */
 class MouseModeModule : public ISidebandModule

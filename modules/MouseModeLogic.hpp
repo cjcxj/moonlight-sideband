@@ -7,10 +7,14 @@
  * 之所以抽成纯函数：判定优先级与阈值最容易犯静默错误，而它们不需要真机就能验证。
  *
  * 判定规则（按优先级）：
- *   1. 全屏独占 / D3D 全屏       -> relative / fullscreen
- *   2. 光标被隐藏                -> relative / cursor_hidden
- *   3. 光标被裁剪到明显更小的区域 -> relative / cursor_clipped
- *   4. 以上皆无（桌面常规状态）   -> absolute / desktop
+ *   1. 光标被隐藏                -> relative / cursor_hidden
+ *   2. 光标被裁剪到明显更小的区域 -> relative / cursor_clipped
+ *   3. 全屏独占 / D3D 全屏       -> relative / fullscreen（仅在读不到光标状态时兜底）
+ *   4. 以上皆无（光标可见且未被裁剪）-> absolute / desktop
+ *
+ * 光标状态优先于全屏标志：QUNS 的全屏判定对任务视图、游戏内菜单、无边框全屏
+ * 都会误报，而"用户看得到光标"是直接可感知的事实 —— 光标可见且未被裁剪时
+ * 一律按桌面处理，让用户指哪点哪。
  *
  * 相对模式对应"游戏捕获了指针"：手机端应发鼠标增量；绝对模式对应桌面：
  * 手机端应发绝对坐标（安卓端的 Desktop / absoluteMouseMode 开关）。
@@ -37,7 +41,8 @@ enum class Reason
 
 struct Signals
 {
-    bool fullscreenApp = false;   // 前台是全屏独占 / D3D 全屏应用
+    bool fullscreenApp = false;   // 前台是全屏独占 / D3D 全屏应用（光标状态未知时的兜底）
+    bool cursorStateKnown = false;// GetCursorInfo 成功，光标可见性可信
     bool cursorHidden = false;    // 系统光标当前不可见
     bool cursorClipped = false;   // 光标被 ClipCursor 限制在远小于显示器的区域
 };
@@ -50,12 +55,14 @@ struct Decision
 
 inline Decision Decide(const Signals &s)
 {
-    if (s.fullscreenApp)
-        return {Mode::Relative, Reason::Fullscreen};
     if (s.cursorHidden)
         return {Mode::Relative, Reason::CursorHidden};
     if (s.cursorClipped)
         return {Mode::Relative, Reason::CursorClipped};
+    // 光标可见且未被裁剪：用户能直接指哪点哪，不再让全屏标志把模式拉回相对。
+    // 只有读不到光标状态时（输入桌面切换等）才退回全屏兜底。
+    if (s.fullscreenApp && !s.cursorStateKnown)
+        return {Mode::Relative, Reason::Fullscreen};
     return {Mode::Absolute, Reason::None};
 }
 

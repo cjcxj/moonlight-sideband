@@ -157,21 +157,16 @@ MouseModeLogic::Signals MouseModeModule::ProbeSignals(std::string *outFgTag)
     if (!fg || IsDesktopShellWindow(fg))
         return signals;
 
-    // 1. 全屏独占 / D3D 全屏
-    QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
-    if (SUCCEEDED(SHQueryUserNotificationState(&quns)))
-    {
-        signals.fullscreenApp = (quns == QUNS_BUSY ||
-                                 quns == QUNS_RUNNING_D3D_FULL_SCREEN);
-    }
-
-    // 2. 光标被应用隐藏（游戏捕获指针的典型行为）
+    // 1. 光标可见性（最高优先级：用户看得到光标时，全屏标志不能把模式拉回相对）
     CURSORINFO ci = {};
     ci.cbSize = sizeof(ci);
     if (GetCursorInfo(&ci))
+    {
+        signals.cursorStateKnown = true;
         signals.cursorHidden = (ci.flags & CURSOR_SHOWING) == 0;
+    }
 
-    // 3. 光标被 ClipCursor 锁在明显小于所在显示器的区域
+    // 2. 光标被 ClipCursor 锁在明显小于所在显示器的区域
     RECT clip = {};
     if (GetClipCursor(&clip))
     {
@@ -185,6 +180,18 @@ MouseModeLogic::Signals MouseModeModule::ProbeSignals(std::string *outFgTag)
                 (int64_t)clip.bottom - clip.top,
                 (int64_t)mi.rcMonitor.right - mi.rcMonitor.left,
                 (int64_t)mi.rcMonitor.bottom - mi.rcMonitor.top);
+        }
+    }
+
+    // 3. 兜底：在读不到光标状态时才参考全屏标志。
+    //    QUNS 对任务视图、游戏内菜单、无边框全屏都会误报，光标可见时不可信。
+    if (!signals.cursorStateKnown)
+    {
+        QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
+        if (SUCCEEDED(SHQueryUserNotificationState(&quns)))
+        {
+            signals.fullscreenApp = (quns == QUNS_BUSY ||
+                                     quns == QUNS_RUNNING_D3D_FULL_SCREEN);
         }
     }
 

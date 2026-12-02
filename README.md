@@ -176,11 +176,14 @@ payload 为 `{"ok":false,"error":"unauthorized","cmd":<原指令>}` 的响应（
 识别当前应该用绝对模式（桌面）还是相对模式（游戏捕获指针），通过 CmdID=103
 推给声明了 `"mouse_mode":true` 的客户端；未声明的老客户端不受影响。服务端只给建议，
 不注入鼠标，最终切换由安卓端执行。
-- 每 500ms 轮询三个信号，任一命中即建议 `relative`：
-  - `SHQueryUserNotificationState` 返回 `QUNS_BUSY` / `QUNS_RUNNING_D3D_FULL_SCREEN`
-  - `GetCursorInfo` 的 `CURSOR_SHOWING` 位已清（应用隐藏了光标）
-  - `GetClipCursor` 的裁剪矩形面积 ≤ 显示器 90% 且至少一维 ≤ 95%
-- 前台是桌面/任务栏、或没有前台窗口（锁屏/UAC 安全桌面）时保持 `absolute`
+- 每 500ms 轮询，按优先级判定：
+  - `GetCursorInfo` 的 `CURSOR_SHOWING` 位已清（应用隐藏了光标）→ `relative`
+  - `GetClipCursor` 的裁剪矩形面积 ≤ 显示器 90% 且至少一维 ≤ 95% → `relative`
+  - 光标可见且未被裁剪 → `absolute`，即使 `SHQueryUserNotificationState` 仍报
+    `QUNS_BUSY` / `QUNS_RUNNING_D3D_FULL_SCREEN`（任务视图、游戏内菜单、无边框
+    全屏都会误报全屏；用户看得到光标时应能指哪点哪）
+  - 只有读不到光标状态时，才用 `SHQueryUserNotificationState` 的全屏标志兜底
+- 前台是桌面/任务栏/任务视图等 shell 表面、或没有前台窗口（锁屏/UAC 安全桌面）时保持 `absolute`
 - 同一模式连续两轮（约 1 秒）才确认，避免菜单/拖拽造成的瞬时裁剪来回切换
 - 模式变化时推送；新客户端连上约 1 秒后（等 HELLO 能力声明）补推一次当前建议
 

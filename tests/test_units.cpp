@@ -534,7 +534,19 @@ static void TestMouseModeLogic()
         CHECK_EQ_STR(ReasonName(d.reason), "desktop");
     }
 
-    // 三个信号各自都能触发相对模式
+    // 光标可见且未被裁剪 -> 绝对，即使 QUNS 报全屏（任务视图/游戏内菜单误报）
+    {
+        Signals s;
+        s.cursorStateKnown = true;
+        s.fullscreenApp = true;
+        Decision d = Decide(s);
+        CHECK(d.mode == Mode::Absolute);
+        CHECK(d.reason == Reason::None);
+        CHECK_EQ_STR(ModeName(d.mode), "absolute");
+        CHECK_EQ_STR(ReasonName(d.reason), "desktop");
+    }
+
+    // 光标状态读不到时，全屏标志才作数
     {
         Signals s;
         s.fullscreenApp = true;
@@ -544,8 +556,11 @@ static void TestMouseModeLogic()
         CHECK_EQ_STR(ModeName(d.mode), "relative");
         CHECK_EQ_STR(ReasonName(d.reason), "fullscreen");
     }
+
+    // 光标信号各自都能触发相对模式
     {
         Signals s;
+        s.cursorStateKnown = true;
         s.cursorHidden = true;
         Decision d = Decide(s);
         CHECK(d.mode == Mode::Relative);
@@ -554,6 +569,7 @@ static void TestMouseModeLogic()
     }
     {
         Signals s;
+        s.cursorStateKnown = true;
         s.cursorClipped = true;
         Decision d = Decide(s);
         CHECK(d.mode == Mode::Relative);
@@ -561,16 +577,25 @@ static void TestMouseModeLogic()
         CHECK_EQ_STR(ReasonName(d.reason), "cursor_clipped");
     }
 
-    // 优先级：全屏 > 光标隐藏 > 光标裁剪
+    // 优先级：光标隐藏 > 光标裁剪 > 全屏兜底
     {
         Signals s;
+        s.cursorStateKnown = true;
         s.fullscreenApp = true;
         s.cursorHidden = true;
         s.cursorClipped = true;
-        CHECK(Decide(s).reason == Reason::Fullscreen);
+        CHECK(Decide(s).reason == Reason::CursorHidden);
     }
     {
         Signals s;
+        s.cursorStateKnown = true;
+        s.fullscreenApp = true;
+        s.cursorClipped = true;
+        CHECK(Decide(s).reason == Reason::CursorClipped);
+    }
+    {
+        Signals s;
+        s.cursorStateKnown = true;
         s.cursorHidden = true;
         s.cursorClipped = true;
         CHECK(Decide(s).reason == Reason::CursorHidden);
