@@ -38,11 +38,10 @@
  *
  * 切换速度与稳定性：
  *   - 基础轮询 250ms 只是兜底；CursorModule 的鼠标钩子与前台 WinEvent
- *     会调用 RequestImmediateProbe() 立即唤醒采样（限频 100ms）；
- *   - 推送前经 MouseModeLogic::Debouncer 去抖：前台变化 120ms 确认即推；
- *     光标可见性/裁剪变化 300~350ms。游戏内 UI（Roblox 菜单/顶栏）会
- *     真实地解锁/重新捕获指针，持续通常超过 1 秒，必须快速跟随；
- *     只有短于约 0.3 秒的闪动会被确认窗口过滤掉。
+ *     会调用 RequestImmediateProbe() 立即唤醒采样（限频 50ms）；
+ *   - 推送前经 MouseModeLogic::Debouncer 去抖，但确认窗只有一个采样节拍：
+ *     前台变化 40ms；光标可见性/裁剪变化 60ms。游戏内 UI（Roblox 菜单/
+ *     顶栏）会真实地解锁/重新捕获指针，事件到达后一两次采样就跟随。
  */
 class MouseModeModule : public ISidebandModule
 {

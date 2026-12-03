@@ -13,13 +13,15 @@
 namespace
 {
 // 兜底轮询周期。切换速度主要由 RequestImmediateProbe() 的事件唤醒保证
-//（前台变化、鼠标活动都会立即唤醒采样），这里只兜住"没人碰鼠标也没有
-// 前台变化"时的光标状态变化。
-constexpr auto kPollInterval = std::chrono::milliseconds(250);
+//（前台变化、鼠标活动都会立即唤醒采样），但游戏的解锁/锁定常在输入事件
+// 之后几十毫秒才发生，钩子第一次探到的还是旧状态；100ms 的兜底采样保证
+// 这种"迟到的反应"也能在下一拍被补到，而不是等 250ms。
+constexpr auto kPollInterval = std::chrono::milliseconds(100);
 
 // 事件唤醒的最小间隔。低级鼠标钩子每次移动都会触发，不设限会把监控线程
-// 推到每秒上千次唤醒。
-constexpr int64_t kProbeWakeThrottleMs = 100;
+// 推到每秒上千次唤醒；50ms（20Hz）足以让 60ms 确认窗在一两个事件节拍内
+// 闭合，又不会让采样线程空转。
+constexpr int64_t kProbeWakeThrottleMs = 50;
 
 // 新客户端连接后等待 HELLO 能力声明的时间。
 constexpr auto kInitialPushDelay = std::chrono::seconds(1);

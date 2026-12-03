@@ -77,23 +77,21 @@ inline Decision Decide(const Signals &s)
 /**
  * 推送去抖 + 防反复切换（时间制）
  *
- * 确认时长按证据强度分档：
- *   - 前台窗口变化是强证据（用户进出应用）：120ms 即推；
- *   - 光标可见性 / 裁剪变化（弱证据）：300~350ms。
- * 游戏内 UI（Roblox 菜单、顶栏）会让游戏真实地解锁/重新捕获指针，这种
- * 状态通常持续 1 秒以上，快速跟随是对的；只有短于约 0.3 秒的抖动
- *（例如切屏瞬间光标闪一下）才会被确认窗口过滤掉。
- * 曾把"离开捕获"拉长到 2.5 秒试图压制 Roblox 的锁/解锁交替，代价是
- * 每次打开游戏菜单都要等 2.5 秒且期间仍发相对增量、光标被带出画面，
- * 体感明显更慢 —— 真实状态变化必须快速跟随。
+ * 采样本身是事件驱动的（鼠标钩子 / 前台 WinEvent 立即唤醒，限频 50ms），
+ * 确认窗只需要覆盖"一个采样节拍"，用来滤掉单次异常读数：
+ *   - 前台窗口变化是强证据（用户进出应用）：40ms 即推；
+ *   - 光标可见性 / 裁剪变化（弱证据）：60ms，即下一次事件采样即可确认。
+ * 游戏内 UI（Roblox 菜单、顶栏）会让游戏真实地解锁/重新捕获指针，直接跟随；
+ * 曾用 300ms~2.5 秒的确认窗压制这种交替，结果每次开菜单都迟滞、期间仍发
+ * 相对增量把光标带出画面，体感反而更慢 —— 事件驱动的意义就是快。
  */
 struct Debouncer
 {
     using Clock = std::chrono::steady_clock;
 
-    static constexpr std::chrono::milliseconds kConfirmForeground{120};
-    static constexpr std::chrono::milliseconds kConfirmToRelative{300};
-    static constexpr std::chrono::milliseconds kConfirmToAbsolute{350};
+    static constexpr std::chrono::milliseconds kConfirmForeground{40};
+    static constexpr std::chrono::milliseconds kConfirmToRelative{60};
+    static constexpr std::chrono::milliseconds kConfirmToAbsolute{60};
     // 前台变化后这段时间内都按"强证据"处理，避免 120ms 确认被采样间隙吃掉。
     static constexpr std::chrono::milliseconds kForegroundWindow{1500};
 

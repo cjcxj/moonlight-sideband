@@ -639,12 +639,12 @@ static void TestMouseModeDebouncer()
     constexpr int kAbs = (int)Mode::Absolute;
     constexpr int kRel = (int)Mode::Relative;
 
-    // 尚未推送过：弱证据也要等确认窗口，force 立即推
+    // 尚未推送过：也要等确认窗口（40ms），force 立即推
     {
         Debouncer d;
         CHECK(!d.Update(t0, kAbs, false, false));
-        CHECK(!d.Update(t0 + milliseconds(100), kAbs, false, false));
-        CHECK(d.Update(t0 + milliseconds(200), kAbs, false, false));
+        CHECK(!d.Update(t0 + milliseconds(20), kAbs, false, false));
+        CHECK(d.Update(t0 + milliseconds(50), kAbs, false, false));
         CHECK(d.pushedMode == kAbs);
     }
     {
@@ -655,37 +655,37 @@ static void TestMouseModeDebouncer()
         CHECK(!d.Update(t0 + milliseconds(5000), kRel, false, false));
     }
 
-    // 前台变化是强证据：120ms 确认
+    // 前台变化是强证据：40ms 确认
     {
         Debouncer d;
         CHECK(d.Update(t0, kAbs, false, true));
         CHECK(!d.Update(t0 + milliseconds(1000), kRel, true, false));
-        CHECK(!d.Update(t0 + milliseconds(1100), kRel, false, false)); // 100ms
-        CHECK(d.Update(t0 + milliseconds(1130), kRel, false, false));  // 130ms（前台窗口期内仍按强证据）
+        CHECK(!d.Update(t0 + milliseconds(1020), kRel, false, false)); // 20ms
+        CHECK(d.Update(t0 + milliseconds(1050), kRel, false, false));  // 50ms（前台窗口期内仍按强证据）
         CHECK(d.pushedMode == kRel);
     }
 
-    // 进入捕获（绝对 -> 相对）：300ms 即可，游戏点进去要马上能转视角
+    // 进入捕获（绝对 -> 相对）：60ms（一个采样节拍）即可
     {
         Debouncer d;
         CHECK(d.Update(t0, kAbs, false, true));
         CHECK(!d.Update(t0 + milliseconds(10000), kRel, false, false)); // 等前台窗口期过去
-        CHECK(!d.Update(t0 + milliseconds(10200), kRel, false, false)); // 200ms
-        CHECK(d.Update(t0 + milliseconds(10310), kRel, false, false));  // 310ms
+        CHECK(!d.Update(t0 + milliseconds(10040), kRel, false, false)); // 40ms
+        CHECK(d.Update(t0 + milliseconds(10070), kRel, false, false));  // 70ms
     }
 
-    // 短促闪动（200ms 周期交替）达不到确认时长，永远不切
+    // 短促闪动（40ms 周期交替）达不到确认时长，永远不切
     {
         Debouncer d;
         CHECK(d.Update(t0, kRel, false, true)); // 游戏内相对
         bool everPushed = false;
-        for (int i = 1; i <= 25 && !everPushed; ++i)
+        for (int i = 1; i <= 50 && !everPushed; ++i)
         {
             const int mode = (i % 2 == 1) ? kAbs : kRel;
-            const auto base = t0 + milliseconds(i * 200);
+            const auto base = t0 + milliseconds(i * 40);
             for (int step = 0; step < 2; ++step)
             {
-                if (d.Update(base + milliseconds(step * 100), mode, false, false))
+                if (d.Update(base + milliseconds(step * 20), mode, false, false))
                     everPushed = true;
             }
         }
@@ -693,7 +693,7 @@ static void TestMouseModeDebouncer()
         CHECK(d.pushedMode == kRel);
     }
 
-    // 游戏 UI 解锁（真实状态，持续 1 秒以上）：约 350ms 内跟随到绝对
+    // 游戏 UI 解锁（真实状态）：约 60ms 就在下一个采样节拍跟随到绝对
     {
         Debouncer d;
         CHECK(d.Update(t0, kRel, false, true));
@@ -701,17 +701,17 @@ static void TestMouseModeDebouncer()
         int pushedAtStep = -1;
         for (int step = 1; step <= 10 && !pushed; ++step)
         {
-            pushed = d.Update(t0 + milliseconds(step * 100), kAbs, false, false);
+            pushed = d.Update(t0 + milliseconds(step * 20), kAbs, false, false);
             if (pushed)
                 pushedAtStep = step;
         }
         CHECK(pushed);
         CHECK(d.pushedMode == kAbs);
-        CHECK(pushedAtStep * 100 >= 350); // 不早于确认窗口
-        CHECK(pushedAtStep * 100 <= 500); // 也不拖沓
+        CHECK(pushedAtStep * 20 >= 60); // 不早于确认窗口
+        CHECK(pushedAtStep * 20 <= 80); // 一个采样节拍内
     }
 
-    // 解锁后重新捕获（相对）：300ms 内跟随回来，两个方向都快
+    // 解锁后重新捕获（相对）：同样 60ms 内跟随回来
     {
         Debouncer d;
         CHECK(d.Update(t0, kAbs, false, true));
@@ -719,13 +719,13 @@ static void TestMouseModeDebouncer()
         int pushedAtStep = -1;
         for (int step = 1; step <= 10 && !pushed; ++step)
         {
-            pushed = d.Update(t0 + milliseconds(step * 100), kRel, false, false);
+            pushed = d.Update(t0 + milliseconds(step * 20), kRel, false, false);
             if (pushed)
                 pushedAtStep = step;
         }
         CHECK(pushed);
-        CHECK(pushedAtStep * 100 >= 300);
-        CHECK(pushedAtStep * 100 <= 400);
+        CHECK(pushedAtStep * 20 >= 60);
+        CHECK(pushedAtStep * 20 <= 80);
     }
 }
 
