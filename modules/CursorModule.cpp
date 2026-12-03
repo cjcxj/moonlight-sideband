@@ -888,6 +888,11 @@ void CursorModule::TextCursorMonitorLoop()
 {
     Logger::Get().Debug("CursorModule: 文本光标监控线程已启动");
 
+    // 定期强制重推的锚点。客户端重连、socket 重建、或某次评估异常后状态机
+    // 失步时，即使插入符位置没变也每 10 秒补发一次，客户端静默丢功能可自愈。
+    // 实测：一次连接时的强制评估抛出"未知异常"后，推送停摆直到重启进程。
+    auto lastForceAt = std::chrono::steady_clock::now();
+
     while (!m_exit)
     {
         try
@@ -958,6 +963,13 @@ void CursorModule::TextCursorMonitorLoop()
             if (!m_server.HasClients() || !m_caretEngine)
                 continue;
 
+            const auto nowSteady = std::chrono::steady_clock::now();
+            if (nowSteady - lastForceAt >= std::chrono::seconds(10))
+            {
+                force = true;
+                lastForceAt = nowSteady;
+            }
+
             Caret::CaretContextSnapshot hint;
             hint.triggeredByCaretEvent = caretEvt;
             hint.triggeredByImeEvent = imeEvt;
@@ -1011,10 +1023,18 @@ void CursorModule::TextCursorMonitorLoop()
         catch (const std::exception &e)
         {
             Logger::Get().Error("CursorModule: TextCursorMonitorLoop 异常: ", e.what());
+            // 本轮评估可能已把发布状态机推进到"已发送"，但实际没发出去。
+            // 复位跟踪器并让下一轮强制重评估，避免推送静默停摆到重启。
+            if (m_caretEngine)
+                m_caretEngine->ResetState();
+            lastForceAt = std::chrono::steady_clock::time_point{};
         }
         catch (...)
         {
             Logger::Get().Error("CursorModule: TextCursorMonitorLoop 未知异常");
+            if (m_caretEngine)
+                m_caretEngine->ResetState();
+            lastForceAt = std::chrono::steady_clock::time_point{};
         }
     }
 
