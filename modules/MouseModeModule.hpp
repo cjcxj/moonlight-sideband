@@ -40,10 +40,9 @@
  *   - 基础轮询 250ms 只是兜底；CursorModule 的鼠标钩子与前台 WinEvent
  *     会调用 RequestImmediateProbe() 立即唤醒采样（限频 100ms）；
  *   - 推送前经 MouseModeLogic::Debouncer 去抖：前台变化 120ms 确认即推；
- *     进入捕获（绝对 -> 相对）300ms；离开捕获（相对 -> 绝对）要求光标
- *     持续可见 2500ms。游戏全屏时 CURSOR_SHOWING 会周期闪动（实测
- *     Roblox 约 1~2 秒一次），若跟着闪动切换，客户端每次重新捕获/释放
- *     指针都会让光标跳位；闪动达不到 2.5 秒确认时长，模式保持稳定。
+ *     光标可见性/裁剪变化 300~350ms。游戏内 UI（Roblox 菜单/顶栏）会
+ *     真实地解锁/重新捕获指针，持续通常超过 1 秒，必须快速跟随；
+ *     只有短于约 0.3 秒的闪动会被确认窗口过滤掉。
  */
 class MouseModeModule : public ISidebandModule
 {

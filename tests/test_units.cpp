@@ -674,16 +674,16 @@ static void TestMouseModeDebouncer()
         CHECK(d.Update(t0 + milliseconds(10310), kRel, false, false));  // 310ms
     }
 
-    // 游戏内光标可见性闪动（1 秒周期交替）：离开捕获需 2.5 秒，永远不切
+    // 短促闪动（200ms 周期交替）达不到确认时长，永远不切
     {
         Debouncer d;
         CHECK(d.Update(t0, kRel, false, true)); // 游戏内相对
         bool everPushed = false;
-        for (int i = 1; i <= 12 && !everPushed; ++i)
+        for (int i = 1; i <= 25 && !everPushed; ++i)
         {
             const int mode = (i % 2 == 1) ? kAbs : kRel;
-            const auto base = t0 + milliseconds(i * 1000);
-            for (int step = 0; step < 10; ++step)
+            const auto base = t0 + milliseconds(i * 200);
+            for (int step = 0; step < 2; ++step)
             {
                 if (d.Update(base + milliseconds(step * 100), mode, false, false))
                     everPushed = true;
@@ -693,13 +693,13 @@ static void TestMouseModeDebouncer()
         CHECK(d.pushedMode == kRel);
     }
 
-    // 真实菜单/回到桌面：光标持续可见超过 2.5 秒 -> 切到绝对
+    // 游戏 UI 解锁（真实状态，持续 1 秒以上）：约 350ms 内跟随到绝对
     {
         Debouncer d;
         CHECK(d.Update(t0, kRel, false, true));
         bool pushed = false;
         int pushedAtStep = -1;
-        for (int step = 1; step <= 40 && !pushed; ++step)
+        for (int step = 1; step <= 10 && !pushed; ++step)
         {
             pushed = d.Update(t0 + milliseconds(step * 100), kAbs, false, false);
             if (pushed)
@@ -707,7 +707,25 @@ static void TestMouseModeDebouncer()
         }
         CHECK(pushed);
         CHECK(d.pushedMode == kAbs);
-        CHECK(pushedAtStep * 100 >= 2500); // 不早于 2.5 秒
+        CHECK(pushedAtStep * 100 >= 350); // 不早于确认窗口
+        CHECK(pushedAtStep * 100 <= 500); // 也不拖沓
+    }
+
+    // 解锁后重新捕获（相对）：300ms 内跟随回来，两个方向都快
+    {
+        Debouncer d;
+        CHECK(d.Update(t0, kAbs, false, true));
+        bool pushed = false;
+        int pushedAtStep = -1;
+        for (int step = 1; step <= 10 && !pushed; ++step)
+        {
+            pushed = d.Update(t0 + milliseconds(step * 100), kRel, false, false);
+            if (pushed)
+                pushedAtStep = step;
+        }
+        CHECK(pushed);
+        CHECK(pushedAtStep * 100 >= 300);
+        CHECK(pushedAtStep * 100 <= 400);
     }
 }
 
