@@ -13,7 +13,8 @@
 namespace
 {
 // 轮询周期。这些 Win32 查询都很轻，但没必要跟着 30Hz 的 Tick 跑。
-constexpr auto kPollInterval = std::chrono::milliseconds(500);
+// 250ms + 连续两轮确认 = 最坏约 0.5 秒切换，外接鼠标下模式切换不再有拖沓感。
+constexpr auto kPollInterval = std::chrono::milliseconds(250);
 
 // 同一模式连续命中多少轮才确认，避免拖拽/菜单造成的瞬时裁剪来回切换。
 constexpr int kStablePolls = 2;
