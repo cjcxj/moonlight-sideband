@@ -5,6 +5,7 @@
  *   - CursorModule:  光标捕获与广播（兼容原 windows-cursor-streamer 协议）
  *   - DisplayModule: 显示器控制
  *   - AudioModule:   声音输出设备 / 音量 / 静音
+ *   - MouseModeModule: 绝对/相对鼠标模式建议
  *   - 未来模块...
  *
  * 兼容性：与原 CursorMonitor.exe 二进制兼容，
@@ -23,6 +24,7 @@
  *   CursorModule  —— 工作线程 / 文本光标线程 / 钩子消息循环线程
  *   DisplayModule —— 监控线程（每 2 秒轮询 + hash 比较，事件可提前唤醒）
  *   AudioModule   —— 监控线程（同上，轮询输出设备/音量/默认设备状态）
+ *   MouseModeModule —— 监控线程（250ms 兜底轮询 + 鼠标/前台事件即时唤醒）
  */
 
 // NOMINMAX / WIN32_LEAN_AND_MEAN / _WIN32_WINNT 等
@@ -50,6 +52,7 @@
 #include "modules/CursorModule.hpp"
 #include "modules/DisplayModule.hpp"
 #include "modules/AudioModule.hpp"
+#include "modules/MouseModeModule.hpp"
 
 namespace
 {
@@ -149,17 +152,61 @@ void ApplyCommandLineOverrides(Config &cfg)
 
 } // namespace
 
+static bool HasCmdFlag(const wchar_t *flag)
+{
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv)
+        return false;
+    bool found = false;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::wstring(argv[i]) == flag)
+        {
+            found = true;
+            break;
+        }
+    }
+    LocalFree(argv);
+    return found;
+}
+
 int main(int, char *[])
 {
     // === 单实例检查 ===
     // 之前没有这道关：起第二份实例时，由于监听 socket 设了 SO_REUSEADDR，
     // 在 Windows 上第二次 bind 反而可能成功，两个进程抢同一个端口，行为未定义。
-    HANDLE hInstanceMutex = CreateMutexW(nullptr, TRUE, kInstanceMutexName);
-    if (!hInstanceMutex || GetLastError() == ERROR_ALREADY_EXISTS)
+    const bool relaunchWait = HasCmdFlag(L"--relaunch-wait");
+    HANDLE hInstanceMutex = nullptr;
+    for (int attempt = 0; attempt < (relaunchWait ? 3 : 1); ++attempt)
+    {
+        hInstanceMutex = CreateMutexW(nullptr, TRUE, kInstanceMutexName);
+        if (hInstanceMutex && GetLastError() != ERROR_ALREADY_EXISTS)
+            break;
+        if (!hInstanceMutex)
+            break; // 连句柄都没拿到，等待和重试都没有意义
+        if (!relaunchWait)
+        {
+            CloseHandle(hInstanceMutex);
+            hInstanceMutex = nullptr;
+            break;
+        }
+
+        // 提权重启路径：老实例收尾时会 ReleaseMutex（正常退出）或直接进程消亡
+        //（被强杀时互斥量转 abandoned），两种情况这个等待都会醒来，
+        // 所以等到句柄可用即可，不需要按固定次数空转。
+        const DWORD waitSt = WaitForSingleObject(hInstanceMutex, 10000);
+        Logger::Get().Info("提权重启: 等待旧实例退出，结果 ",
+                           waitSt == WAIT_OBJECT_0 ? "正常释放"
+                           : waitSt == WAIT_ABANDONED ? "旧实例异常消亡"
+                           : "超时（旧实例仍在运行）");
+        CloseHandle(hInstanceMutex);
+        hInstanceMutex = nullptr;
+    }
+
+    if (!hInstanceMutex)
     {
         Logger::Get().Info("已有一份 moonlight-sideband 正在运行，本次启动退出");
-        if (hInstanceMutex)
-            CloseHandle(hInstanceMutex);
         return 0;
     }
 
@@ -196,9 +243,17 @@ int main(int, char *[])
 
     // 注册模块 —— Start/Stop 已在 ISidebandModule 接口里，
     // 这里不再需要持有具体类型的指针手动调用
-    server.RegisterModule(std::make_unique<CursorModule>(server));
+    auto cursorModule = std::make_unique<CursorModule>(
+        server, cfg.caretAllowImeFallback, cfg.caretAllowControlBox);
+    auto mouseModeModule = std::make_unique<MouseModeModule>(server);
+    // 鼠标输入 / 前台切换事件驱动模式判定立即重采样，不必等 250ms 轮询。
+    // 两个模块都归 server 管理，生命周期覆盖回调使用期。
+    MouseModeModule *mouseModePtr = mouseModeModule.get();
+    cursorModule->SetActivityCallback([mouseModePtr] { mouseModePtr->RequestImmediateProbe(); });
+    server.RegisterModule(std::move(cursorModule));
     server.RegisterModule(std::make_unique<DisplayModule>(server));
     server.RegisterModule(std::make_unique<AudioModule>(server));
+    server.RegisterModule(std::move(mouseModeModule));
     server.StartModules();
 
     // === 托盘图标 + 隐藏窗口（主线程跑消息循环）===

@@ -5,7 +5,8 @@
 1. **光标服务**（兼容原 [windows-cursor-streamer](../windows-cursor-streamer) 协议）
 2. **显示器控制**（枚举 / 切换 / 分辨率 / 刷新率 / 缩放）
 3. **声音输出控制**（枚举输出设备 / 切换默认输出 / 音量 / 静音）
-4. **更多功能**（模块化扩展）
+4. **鼠标模式建议**（识别全屏游戏 / 指针捕获，建议安卓端用绝对或相对模式）
+5. **更多功能**（模块化扩展）
 
 ## 设计原则
 
@@ -109,6 +110,8 @@ Hash != 0xFFFFFFFF
 | 36 | 音频状态变化推送 | PC→Android | JSON | - | ✅ |
 | 20-24 | Sunshine 配置 | 双向 | JSON | 是 | 计划 |
 | 100+ | 用户扩展 | 双向 | 任意 | - | - |
+| 102 | 扩展文本光标推送 | PC→Android | JSON（需 HELLO `caret_ext`） | - | ✅ |
+| 103 | 鼠标模式建议 | PC→Android | JSON: `{"mode":"absolute"\|"relative","reason":"desktop"\|"fullscreen"\|"cursor_hidden"\|"cursor_clipped"}`（需 HELLO `mouse_mode`） | - | ✅ |
 
 未通过认证却发送需认证指令时，服务端回一条 `CmdID=5`、
 payload 为 `{"ok":false,"error":"unauthorized","cmd":<原指令>}` 的响应（`ReqID` 原样带回）。
@@ -168,6 +171,27 @@ payload 为 `{"ok":false,"error":"unauthorized","cmd":<原指令>}` 的响应（
 **已知限制**：
 - 只列"已启用"的输出设备；被禁用的设备要到 Windows 声音面板里先启用
 - 改的是**整台机器**的默认输出，不是只对本串流会话生效（Windows 没有后者这种 API）
+
+### MouseModeModule ✅
+识别当前应该用绝对模式（桌面）还是相对模式（游戏捕获指针），通过 CmdID=103
+推给声明了 `"mouse_mode":true` 的客户端；未声明的老客户端不受影响。服务端只给建议，
+不注入鼠标，最终切换由安卓端执行。
+- 250ms 兜底轮询 + 事件唤醒：CursorModule 的低级鼠标钩子（任何鼠标输入，
+  含客户端注入）与 `EVENT_SYSTEM_FOREGROUND` 会立即唤醒采样，按优先级判定：
+  - 全屏应用（`QUNS_BUSY` / `QUNS_RUNNING_D3D_FULL_SCREEN`）中
+    `GetCursorInfo` 的 `CURSOR_SHOWING` 位已清（游戏隐藏了光标）→ `relative`
+  - `GetClipCursor` 的裁剪矩形面积 ≤ 显示器 90% 且至少一维 ≤ 95% → `relative`
+  - 光标可见且未被裁剪 → `absolute`，即使 `SHQueryUserNotificationState` 仍报
+    全屏（任务视图、游戏内菜单、无边框全屏都会误报；用户看得到光标时应能指哪点哪）
+  - 非全屏环境光标隐藏 → `absolute`：多半是 Windows"键入时隐藏指针"，
+    不能据此暂停本地光标（否则打字时手机端光标会反复闪没）
+  - 只有读不到光标状态时，才用全屏标志兜底
+- 前台是桌面/任务栏/任务视图等 shell 表面、或没有前台窗口（锁屏/UAC 安全桌面）时保持 `absolute`
+- 采样是事件驱动的（鼠标钩子 + 前台 WinEvent 立即唤醒，限频 50ms），
+  去抖确认窗只覆盖一个采样节拍：前台变化 40ms；光标可见性/裁剪变化
+  60ms。游戏内 UI（Roblox 菜单/顶栏）会真实地解锁/重新捕获指针，
+  一两个节拍内就跟随；单次异常读数仍会因下一个节拍不一致被丢弃
+- 模式变化时推送；新客户端连上约 1 秒后（等 HELLO 能力声明）补推一次当前建议
 
 ### 未来模块 💡
 - `SunshineModule` - 通过本地 `sunshine.conf` 读写配置
@@ -272,6 +296,12 @@ ctest --test-dir build
 3. **阶段 3**：在 `GameMenu` 中添加"显示器控制"子菜单
    —— 需要在发送 CmdID 12/16/17 之前先发一次 `AUTH_REQ`(4) 提交 ini 里的令牌
 4. **阶段 4**：根据需求添加更多功能菜单
+
+## 设计文档
+
+- [Android 端接入分级授权改动方案](docs/ANDROID_AUTH_INTEGRATION.md)
+- [Windows 文本光标探测：覆盖场景与边界说明](docs/CARET_COVERAGE_SCENARIOS.md) — 各 Windows UI 框架/典型应用覆盖率预估、`WindTerm`/`Tai`/`v2rayN`/`Unity`/`Roblox`/锁屏等实测场景归因与排查
+- [隐藏式 Windows 隐形输入法光标探针设计方案（UI-Less TSF TIP / IMM32）](docs/HIDDEN_IME_CARET_PROBE.md) — 针对 `WindTerm` / `Unity` 等纯自绘且无 UIA 文本接口应用，以及手机端 `VK_PACKET` 直出中文不弹系统候选框场景的进阶方案与边界说明
 
 ## 许可证
 
