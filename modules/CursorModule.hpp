@@ -13,6 +13,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
+#include <functional>
 #include <vector>
 #include <chrono>
 #include <memory>
@@ -128,6 +129,14 @@ public:
     bool Start() override;
     void Stop() override;
 
+    // 鼠标活动回调：任何鼠标输入或前台窗口变化时在钩子线程触发，
+    // 供 MouseModeModule 立即重采样模式判定。回调必须立即返回。
+    // 需在 Start() 之前设置（钩子安装后不再变更）。
+    void SetActivityCallback(std::function<void()> callback)
+    {
+        m_activityCallback = std::move(callback);
+    }
+
 private:
     SidebandServer &m_server;
     bool m_allowImeFallback = true;
@@ -149,6 +158,7 @@ private:
     HWINEVENTHOOK m_hCaretTextHook = NULL;     // TEXTSELECTIONCHANGED + IME_*
     HHOOK m_hMouseHook = NULL;
     HHOOK m_hKeyboardHook = NULL;
+    std::function<void()> m_activityCallback;
 
     // 光标变化同步
     std::condition_variable m_cvCursorChanged;

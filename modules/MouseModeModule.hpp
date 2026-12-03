@@ -35,7 +35,15 @@
  * 游戏内菜单、无边框全屏都会误报，而"用户看得到光标"是可直接感知的事实。
  * 前台是桌面/任务栏/任务视图等 shell 表面、没有前台窗口（锁屏/UAC 安全桌面）
  * 时同样按绝对模式处理。
- * 轮询 250ms，同一模式连续两轮（约 0.5 秒）才确认，避免菜单/拖拽造成的瞬时裁剪来回切换。
+ *
+ * 切换速度与稳定性：
+ *   - 基础轮询 250ms 只是兜底；CursorModule 的鼠标钩子与前台 WinEvent
+ *     会调用 RequestImmediateProbe() 立即唤醒采样（限频 100ms）；
+ *   - 推送前经 MouseModeLogic::Debouncer 去抖：前台变化 120ms 确认即推；
+ *     进入捕获（绝对 -> 相对）300ms；离开捕获（相对 -> 绝对）要求光标
+ *     持续可见 2500ms。游戏全屏时 CURSOR_SHOWING 会周期闪动（实测
+ *     Roblox 约 1~2 秒一次），若跟着闪动切换，客户端每次重新捕获/释放
+ *     指针都会让光标跳位；闪动达不到 2.5 秒确认时长，模式保持稳定。
  */
 class MouseModeModule : public ISidebandModule
 {
@@ -53,6 +61,11 @@ public:
     // 立即广播会被能力闸门挡掉。
     void OnClientConnected(SidebandSession &session) override;
 
+    // 事件驱动唤醒：CursorModule 的鼠标钩子 / 前台 WinEvent 变化时调用，
+    // 让监控线程立刻重采样，而不是等下一轮 250ms 轮询。
+    // 可从任意线程调用；内部限频 100ms，钩子高频回调不会拖慢输入链。
+    void RequestImmediateProbe();
+
 private:
     SidebandServer &m_server;
     std::atomic<bool> m_exit{false};
@@ -61,9 +74,13 @@ private:
     std::mutex m_wakeMutex;
     std::condition_variable m_wakeCv;
     bool m_wakeRequested = false;
+    std::atomic<int64_t> m_lastProbeWakeMs{0};
 
     bool m_initialPushPending = false;
     std::chrono::steady_clock::time_point m_initialPushDeadline;
+
+    MouseModeLogic::Debouncer m_debounce;
+    std::string m_lastFgTag;
 
     void MonitorLoop();
     void RequestInitialPush();

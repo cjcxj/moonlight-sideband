@@ -24,7 +24,7 @@
  *   CursorModule  —— 工作线程 / 文本光标线程 / 钩子消息循环线程
  *   DisplayModule —— 监控线程（每 2 秒轮询 + hash 比较，事件可提前唤醒）
  *   AudioModule   —— 监控线程（同上，轮询输出设备/音量/默认设备状态）
- *   MouseModeModule —— 监控线程（每 500ms 识别全屏/指针捕获特征）
+ *   MouseModeModule —— 监控线程（250ms 兜底轮询 + 鼠标/前台事件即时唤醒）
  */
 
 // NOMINMAX / WIN32_LEAN_AND_MEAN / _WIN32_WINNT 等
@@ -243,11 +243,17 @@ int main(int, char *[])
 
     // 注册模块 —— Start/Stop 已在 ISidebandModule 接口里，
     // 这里不再需要持有具体类型的指针手动调用
-    server.RegisterModule(std::make_unique<CursorModule>(
-        server, cfg.caretAllowImeFallback, cfg.caretAllowControlBox));
+    auto cursorModule = std::make_unique<CursorModule>(
+        server, cfg.caretAllowImeFallback, cfg.caretAllowControlBox);
+    auto mouseModeModule = std::make_unique<MouseModeModule>(server);
+    // 鼠标输入 / 前台切换事件驱动模式判定立即重采样，不必等 250ms 轮询。
+    // 两个模块都归 server 管理，生命周期覆盖回调使用期。
+    MouseModeModule *mouseModePtr = mouseModeModule.get();
+    cursorModule->SetActivityCallback([mouseModePtr] { mouseModePtr->RequestImmediateProbe(); });
+    server.RegisterModule(std::move(cursorModule));
     server.RegisterModule(std::make_unique<DisplayModule>(server));
     server.RegisterModule(std::make_unique<AudioModule>(server));
-    server.RegisterModule(std::make_unique<MouseModeModule>(server));
+    server.RegisterModule(std::move(mouseModeModule));
     server.StartModules();
 
     // === 托盘图标 + 隐藏窗口（主线程跑消息循环）===

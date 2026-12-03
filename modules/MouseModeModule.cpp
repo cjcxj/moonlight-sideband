@@ -12,12 +12,14 @@
 
 namespace
 {
-// 轮询周期。这些 Win32 查询都很轻，但没必要跟着 30Hz 的 Tick 跑。
-// 250ms + 连续两轮确认 = 最坏约 0.5 秒切换，外接鼠标下模式切换不再有拖沓感。
+// 兜底轮询周期。切换速度主要由 RequestImmediateProbe() 的事件唤醒保证
+//（前台变化、鼠标活动都会立即唤醒采样），这里只兜住"没人碰鼠标也没有
+// 前台变化"时的光标状态变化。
 constexpr auto kPollInterval = std::chrono::milliseconds(250);
 
-// 同一模式连续命中多少轮才确认，避免拖拽/菜单造成的瞬时裁剪来回切换。
-constexpr int kStablePolls = 2;
+// 事件唤醒的最小间隔。低级鼠标钩子每次移动都会触发，不设限会把监控线程
+// 推到每秒上千次唤醒。
+constexpr int64_t kProbeWakeThrottleMs = 100;
 
 // 新客户端连接后等待 HELLO 能力声明的时间。
 constexpr auto kInitialPushDelay = std::chrono::seconds(1);
@@ -119,6 +121,27 @@ void MouseModeModule::RequestInitialPush()
     m_wakeCv.notify_one();
 }
 
+void MouseModeModule::RequestImmediateProbe()
+{
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count();
+    const int64_t lastMs = m_lastProbeWakeMs.load(std::memory_order_relaxed);
+    if (nowMs - lastMs < kProbeWakeThrottleMs)
+        return;
+    m_lastProbeWakeMs.store(nowMs, std::memory_order_relaxed);
+
+    // 没有客户端时建议没人消费，让低频轮询兜底即可，不必跟着输入事件醒。
+    if (!m_server.HasClients())
+        return;
+
+    {
+        std::lock_guard<std::mutex> l(m_wakeMutex);
+        m_wakeRequested = true;
+    }
+    m_wakeCv.notify_one();
+}
+
 bool MouseModeModule::IsDesktopShellWindow(HWND hwnd)
 {
     wchar_t cls[64] = {};
@@ -203,49 +226,34 @@ void MouseModeModule::MonitorLoop()
 {
     Logger::Get().Debug("MouseModeModule: 监控线程已启动");
 
-    int candidateMode = -1;
-    int sameCount = 0;
-    bool hasPushed = false;
-    MouseModeLogic::Mode pushedMode = MouseModeLogic::Mode::Absolute;
-
-    // 同一故障最多 30 秒记一条，避免每 500ms 刷屏
+    // 同一故障最多 30 秒记一条，避免刷屏
     auto lastErrorLog = std::chrono::steady_clock::now() - std::chrono::seconds(30);
 
     while (!m_exit)
     {
         try
         {
+            const auto now = std::chrono::steady_clock::now();
+
             std::string fgTag;
             const MouseModeLogic::Signals signals = ProbeSignals(&fgTag);
             const MouseModeLogic::Decision decision = MouseModeLogic::Decide(signals);
-            const int mode = (int)decision.mode;
 
-            if (mode == candidateMode)
-                ++sameCount;
-            else
-            {
-                candidateMode = mode;
-                sameCount = 1;
-            }
+            const bool foregroundChanged = (fgTag != m_lastFgTag);
+            m_lastFgTag = fgTag;
 
             bool force = false;
             {
                 std::lock_guard<std::mutex> l(m_wakeMutex);
-                if (m_initialPushPending &&
-                    std::chrono::steady_clock::now() >= m_initialPushDeadline)
+                if (m_initialPushPending && now >= m_initialPushDeadline)
                 {
                     m_initialPushPending = false;
                     force = true;
                 }
             }
 
-            const bool stable = sameCount >= kStablePolls;
-            if ((stable || force) &&
-                (force || !hasPushed || decision.mode != pushedMode))
+            if (m_debounce.Update(now, (int)decision.mode, foregroundChanged, force))
             {
-                hasPushed = true;
-                pushedMode = decision.mode;
-
                 std::string json = "{\"mode\":\"";
                 json += MouseModeLogic::ModeName(decision.mode);
                 json += "\",\"reason\":\"";
@@ -289,8 +297,16 @@ void MouseModeModule::MonitorLoop()
         }
 
         std::unique_lock<std::mutex> l(m_wakeMutex);
-        m_wakeCv.wait_for(l, kPollInterval,
-                          [this] { return m_wakeRequested || m_exit; });
+        // 候选模式还在确认窗口里时按到期时刻精确唤醒，别让 250ms 轮询
+        // 把 120ms 的前台切换确认拖成半秒。
+        auto waitUntil = std::chrono::steady_clock::now() + kPollInterval;
+        if (m_debounce.candidateMode != m_debounce.pushedMode &&
+            m_debounce.nextDue < waitUntil)
+        {
+            waitUntil = m_debounce.nextDue + std::chrono::milliseconds(1);
+        }
+        m_wakeCv.wait_until(l, waitUntil,
+                            [this] { return m_wakeRequested || m_exit; });
         m_wakeRequested = false;
     }
 

@@ -1040,14 +1040,25 @@ void CALLBACK CursorModule::CaretWinEventProc(HWINEVENTHOOK, DWORD event, HWND h
                                               LONG idObject, LONG idChild, DWORD, DWORD)
 {
     if (s_instance)
+    {
+        // 前台切换是鼠标模式判定的强证据：立即唤醒采样（内部有限频）。
+        if (event == EVENT_SYSTEM_FOREGROUND && s_instance->m_activityCallback)
+            s_instance->m_activityCallback();
         s_instance->OnCaretWinEvent(event, hwnd, idObject, idChild);
+    }
 }
 
 LRESULT CALLBACK CursorModule::MouseProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
-    if (nCode == HC_ACTION && s_instance && wParam == WM_LBUTTONUP)
+    if (nCode == HC_ACTION && s_instance)
     {
-        s_instance->PokeTextCursor(true, false);
+        // 任意鼠标输入（含客户端注入）都意味着光标可见性/捕获状态可能变化，
+        // 醒来重采样一次；限频在回调实现里做，钩子本身必须立即返回。
+        if (s_instance->m_activityCallback)
+            s_instance->m_activityCallback();
+
+        if (wParam == WM_LBUTTONUP)
+            s_instance->PokeTextCursor(true, false);
     }
     return CallNextHookEx(s_instance ? s_instance->m_hMouseHook : NULL, nCode, wParam, lParam);
 }

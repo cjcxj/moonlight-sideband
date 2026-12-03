@@ -25,6 +25,7 @@
  * 手机端应发绝对坐标（安卓端的 Desktop / absoluteMouseMode 开关）。
  */
 
+#include <chrono>
 #include <cstdint>
 
 namespace MouseModeLogic
@@ -72,6 +73,72 @@ inline Decision Decide(const Signals &s)
         return {Mode::Relative, Reason::Fullscreen};
     return {Mode::Absolute, Reason::None};
 }
+
+/**
+ * 推送去抖 + 防反复切换（时间制）
+ *
+ * 实测 Roblox 全屏时 CURSOR_SHOWING 会以 1~2 秒周期闪动，若每轮采样都照实
+ * 推送，客户端会跟着在 SYSTEM_POINTER / RELATIVE_CAPTURE 之间来回切换；
+ * 每次切换指针捕获都会重新锚定，用户看到的就是"光标突然跳位"。
+ * 因此确认时长按证据强度和切换方向分档：
+ *   - 前台窗口变化是强证据（用户进出应用）：120ms 即推；
+ *   - 进入捕获（绝对 -> 相对）：300ms，游戏点进去就该马上能转视角；
+ *   - 离开捕获（相对 -> 绝对）：2500ms。全屏游戏里光标短暂可见多是
+ *     游戏自身的闪动（或菜单），只有持续可见超过 2.5 秒才当作真的
+ *     回到桌面/菜单，闪动永远达不到确认时长。
+ */
+struct Debouncer
+{
+    using Clock = std::chrono::steady_clock;
+
+    static constexpr std::chrono::milliseconds kConfirmForeground{120};
+    static constexpr std::chrono::milliseconds kConfirmToRelative{300};
+    static constexpr std::chrono::milliseconds kConfirmToAbsolute{2500};
+    // 前台变化后这段时间内都按"强证据"处理，避免 120ms 确认被采样间隙吃掉。
+    static constexpr std::chrono::milliseconds kForegroundWindow{1500};
+
+    int candidateMode = -1;
+    Clock::time_point candidateSince{};
+    int pushedMode = -1;
+    Clock::time_point lastForegroundChange{};
+    Clock::time_point nextDue{};
+
+    /**
+     * 步进一次采样。返回 true 表示此刻应推送 mode。
+     * @param foregroundChanged 自上次采样以来前台窗口是否变化
+     * @param force             初始推送：无视去抖与去重条件
+     */
+    bool Update(Clock::time_point now, int mode, bool foregroundChanged, bool force)
+    {
+        if (mode != candidateMode)
+        {
+            candidateMode = mode;
+            candidateSince = now;
+        }
+        if (foregroundChanged)
+            lastForegroundChange = now;
+
+        std::chrono::milliseconds required = kConfirmToAbsolute;
+        if (pushedMode == -1 || (now - lastForegroundChange) <= kForegroundWindow)
+            required = kConfirmForeground;
+        else if (mode == (int)Mode::Relative)
+            required = kConfirmToRelative;
+        nextDue = candidateSince + required;
+
+        if (force)
+        {
+            pushedMode = mode;
+            return true;
+        }
+        if (mode == pushedMode)
+            return false;
+        if (now < nextDue)
+            return false;
+
+        pushedMode = mode;
+        return true;
+    }
+};
 
 inline const char *ModeName(Mode m)
 {

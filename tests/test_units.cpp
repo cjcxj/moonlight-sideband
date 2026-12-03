@@ -627,6 +627,90 @@ static void TestMouseModeLogic()
     CHECK(!IsClipSignificantlySmaller(1280, 720, 0, 1080));
 }
 
+static void TestMouseModeDebouncer()
+{
+    using namespace MouseModeLogic;
+
+    std::printf("鼠标模式推送去抖\n");
+
+    using Clock = Debouncer::Clock;
+    using std::chrono::milliseconds;
+    const auto t0 = Clock::time_point{} + std::chrono::hours(1);
+    constexpr int kAbs = (int)Mode::Absolute;
+    constexpr int kRel = (int)Mode::Relative;
+
+    // 尚未推送过：弱证据也要等确认窗口，force 立即推
+    {
+        Debouncer d;
+        CHECK(!d.Update(t0, kAbs, false, false));
+        CHECK(!d.Update(t0 + milliseconds(100), kAbs, false, false));
+        CHECK(d.Update(t0 + milliseconds(200), kAbs, false, false));
+        CHECK(d.pushedMode == kAbs);
+    }
+    {
+        Debouncer d;
+        CHECK(d.Update(t0, kRel, false, true));
+        CHECK(d.pushedMode == kRel);
+        // 相同模式不再重复推送
+        CHECK(!d.Update(t0 + milliseconds(5000), kRel, false, false));
+    }
+
+    // 前台变化是强证据：120ms 确认
+    {
+        Debouncer d;
+        CHECK(d.Update(t0, kAbs, false, true));
+        CHECK(!d.Update(t0 + milliseconds(1000), kRel, true, false));
+        CHECK(!d.Update(t0 + milliseconds(1100), kRel, false, false)); // 100ms
+        CHECK(d.Update(t0 + milliseconds(1130), kRel, false, false));  // 130ms（前台窗口期内仍按强证据）
+        CHECK(d.pushedMode == kRel);
+    }
+
+    // 进入捕获（绝对 -> 相对）：300ms 即可，游戏点进去要马上能转视角
+    {
+        Debouncer d;
+        CHECK(d.Update(t0, kAbs, false, true));
+        CHECK(!d.Update(t0 + milliseconds(10000), kRel, false, false)); // 等前台窗口期过去
+        CHECK(!d.Update(t0 + milliseconds(10200), kRel, false, false)); // 200ms
+        CHECK(d.Update(t0 + milliseconds(10310), kRel, false, false));  // 310ms
+    }
+
+    // 游戏内光标可见性闪动（1 秒周期交替）：离开捕获需 2.5 秒，永远不切
+    {
+        Debouncer d;
+        CHECK(d.Update(t0, kRel, false, true)); // 游戏内相对
+        bool everPushed = false;
+        for (int i = 1; i <= 12 && !everPushed; ++i)
+        {
+            const int mode = (i % 2 == 1) ? kAbs : kRel;
+            const auto base = t0 + milliseconds(i * 1000);
+            for (int step = 0; step < 10; ++step)
+            {
+                if (d.Update(base + milliseconds(step * 100), mode, false, false))
+                    everPushed = true;
+            }
+        }
+        CHECK(!everPushed);
+        CHECK(d.pushedMode == kRel);
+    }
+
+    // 真实菜单/回到桌面：光标持续可见超过 2.5 秒 -> 切到绝对
+    {
+        Debouncer d;
+        CHECK(d.Update(t0, kRel, false, true));
+        bool pushed = false;
+        int pushedAtStep = -1;
+        for (int step = 1; step <= 40 && !pushed; ++step)
+        {
+            pushed = d.Update(t0 + milliseconds(step * 100), kAbs, false, false);
+            if (pushed)
+                pushedAtStep = step;
+        }
+        CHECK(pushed);
+        CHECK(d.pushedMode == kAbs);
+        CHECK(pushedAtStep * 100 >= 2500); // 不早于 2.5 秒
+    }
+}
+
 int main()
 {
     std::printf("=== moonlight-sideband 单元测试 ===\n");
@@ -645,6 +729,7 @@ int main()
     TestUiaFocusResolutionAndValidationBounds();
     TestCandidateWindowRectValidation();
     TestMouseModeLogic();
+    TestMouseModeDebouncer();
 
     std::printf("=== %d 项检查, %d 项失败 ===\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
