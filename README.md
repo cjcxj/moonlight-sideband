@@ -14,6 +14,16 @@
 - **完全向后兼容**：与原 `CursorMonitor.exe` 协议兼容，现有 Android 客户端无需修改
 - **模块化**：每个功能以 `ISidebandModule` 实现的形式注册，可独立启停
 
+## 与 Moonlight 客户端联动
+
+- **传统光标推送**（兼容原 `windows-cursor-streamer` 协议）：Moonlight 主线客户端可直接接收，
+  无需任何改动。
+- **扩展能力**（文本插入符/键盘防遮挡、鼠标绝对/相对模式建议、显示器与音频控制）：需要配套的
+  [Moonlight V+ 安卓客户端](https://github.com/cjcxj/moonlight-cjcxj)。客户端会建立独立的旁路
+  TCP 通道（默认 5005）并声明所需能力；普通 Moonlight 不建立这条通道，相关指令不会触发，也不受影响。
+- **与 Sunshine 版本解耦**：旁路服务不读写 Sunshine 内部实现，Sunshine 升级不影响它；串流本身
+  仍需要正常的 Sunshine + Moonlight 环境。
+
 ## 架构
 
 ```
