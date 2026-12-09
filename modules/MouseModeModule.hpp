@@ -83,6 +83,9 @@ private:
     void MonitorLoop();
     void RequestInitialPush();
 
-    static MouseModeLogic::Signals ProbeSignals(std::string *outFgTag = nullptr);
+    // outDetail 携带"为什么判成捕获"的细分原因（clip / clip-window /
+    // setcapture），只用于推送日志；协议的 reason 仍是 cursor_clipped。
+    static MouseModeLogic::Signals ProbeSignals(std::string *outFgTag = nullptr,
+                                                std::string *outDetail = nullptr);
     static bool IsDesktopShellWindow(HWND hwnd);
 };

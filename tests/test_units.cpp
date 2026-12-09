@@ -599,6 +599,46 @@ static void TestMouseModeLogic()
         CHECK(Decide(s).reason == Reason::CursorClipped);
     }
 
+    // 窗口化 3D 游戏：光标隐藏 + 指针被限制在前台窗口内 -> 相对。
+    // 原因复用 cursor_clipped，客户端枚举与协议不变。
+    {
+        Signals s;
+        s.cursorStateKnown = true;
+        s.cursorHidden = true;
+        s.cursorCapturedWindow = true;
+        Decision d = Decide(s);
+        CHECK(d.mode == Mode::Relative);
+        CHECK(d.reason == Reason::CursorClipped);
+        CHECK_EQ_STR(ReasonName(d.reason), "cursor_clipped");
+    }
+
+    // 同样的窗口捕获证据但光标可见（拖动窗口/滚动条）-> 绝对，不能误切
+    {
+        Signals s;
+        s.cursorStateKnown = true;
+        s.cursorCapturedWindow = true;
+        Decision d = Decide(s);
+        CHECK(d.mode == Mode::Absolute);
+        CHECK(d.reason == Reason::None);
+    }
+
+    // 光标状态未知时窗口捕获不算数（该信号以"光标隐藏"为前提）
+    {
+        Signals s;
+        s.cursorCapturedWindow = true;
+        CHECK(Decide(s).mode == Mode::Absolute);
+    }
+
+    // 优先级：全屏+隐藏 > 窗口捕获
+    {
+        Signals s;
+        s.cursorStateKnown = true;
+        s.cursorHidden = true;
+        s.fullscreenApp = true;
+        s.cursorCapturedWindow = true;
+        CHECK(Decide(s).reason == Reason::CursorHidden);
+    }
+
     // 优先级：全屏+隐藏 > 裁剪 > 全屏兜底
     {
         Signals s;
