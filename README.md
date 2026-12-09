@@ -191,6 +191,11 @@ payload 为 `{"ok":false,"error":"unauthorized","cmd":<原指令>}` 的响应（
   - 全屏应用（`QUNS_BUSY` / `QUNS_RUNNING_D3D_FULL_SCREEN`）中
     `GetCursorInfo` 的 `CURSOR_SHOWING` 位已清（游戏隐藏了光标）→ `relative`
   - `GetClipCursor` 的裁剪矩形面积 ≤ 显示器 90% 且至少一维 ≤ 95% → `relative`
+  - 光标隐藏且指针被限制在前台窗口内 → `relative`（窗口化 3D 游戏）：裁剪矩形
+    与前台上层窗口的客户区/整窗吻合（大窗口不再受 90%/95% 面积阈值限制），
+    或前台线程的 `GUITHREADINFO.hwndCapture` 非空（只 `SetCapture` 不裁剪
+    指针的引擎）。两类都复用 `cursor_clipped` 原因，细分原因只写服务端日志；
+    光标可见时（拖动窗口/滚动条等临时捕获）一律不触发
   - 光标可见且未被裁剪 → `absolute`，即使 `SHQueryUserNotificationState` 仍报
     全屏（任务视图、游戏内菜单、无边框全屏都会误报；用户看得到光标时应能指哪点哪）
   - 非全屏环境光标隐藏 → `absolute`：多半是 Windows"键入时隐藏指针"，

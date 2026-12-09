@@ -6,6 +6,7 @@
 #include <shellapi.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cwchar>
 #include <exception>
 #include <string>
@@ -66,6 +67,76 @@ std::string WindowTag(HWND hwnd)
     GetClassNameW(hwnd, cls, (int)(sizeof(cls) / sizeof(cls[0])));
     return Win32Util::WideToUtf8(ProcessExeName(hwnd)) + "|" +
            Win32Util::WideToUtf8(cls);
+}
+
+// 矩形在容差内相等。坐标都在屏幕物理像素下比较，只容忍 1-2px 的边框/
+// DPI 舍入；再放宽就会把"窗口 vs 显示器只差几个像素"的全屏/窗口化
+// 分界也吞掉。
+bool RectsNearlyEqual(const RECT &a, const RECT &b)
+{
+    constexpr LONG kTolerance = 2;
+    return std::abs(a.left - b.left) <= kTolerance &&
+           std::abs(a.top - b.top) <= kTolerance &&
+           std::abs(a.right - b.right) <= kTolerance &&
+           std::abs(a.bottom - b.bottom) <= kTolerance;
+}
+
+// 前台窗口的客户区（屏幕坐标）。
+bool ClientScreenRect(HWND hwnd, RECT *out)
+{
+    RECT client = {};
+    if (!GetClientRect(hwnd, &client))
+        return false;
+
+    POINT topLeft = {client.left, client.top};
+    if (!ClientToScreen(hwnd, &topLeft))
+        return false;
+
+    out->left = topLeft.x;
+    out->top = topLeft.y;
+    out->right = topLeft.x + (client.right - client.left);
+    out->bottom = topLeft.y + (client.bottom - client.top);
+    return true;
+}
+
+// ClipCursor 是否把指针限制在前台窗口内：裁剪矩形落在客户区或整窗上
+//（不同引擎写法不同），且窗口本身不是满屏。满屏窗口（无边框全屏）
+// 交给全屏判定，不能算"窗口捕获"。
+bool ClipConfinesToWindow(HWND fg, const RECT &clip, const RECT &monitor)
+{
+    if (RectsNearlyEqual(clip, monitor))
+        return false;
+
+    RECT client = {};
+    if (!ClientScreenRect(fg, &client))
+        return false;
+    if (RectsNearlyEqual(client, monitor))
+        return false;
+
+    if (RectsNearlyEqual(clip, client))
+        return true;
+
+    RECT window = {};
+    if (!GetWindowRect(fg, &window))
+        return false;
+    return RectsNearlyEqual(clip, window);
+}
+
+// 前台线程是否持有鼠标捕获（SetCapture）。窗口拖动/滚动条拖动也会持有，
+// 调用方只在光标隐藏时才把它当游戏证据。
+bool ForegroundThreadHoldsCapture(HWND fg)
+{
+    const DWORD threadId = GetWindowThreadProcessId(fg, nullptr);
+    if (threadId == 0)
+        return false;
+
+    GUITHREADINFO info = {};
+    info.cbSize = sizeof(info);
+    if (!GetGUIThreadInfo(threadId, &info) || info.hwndCapture == nullptr)
+        return false;
+
+    // 捕获窗口可能挂在前台窗口的子树上；只认属于前台窗口树的捕获。
+    return info.hwndCapture == fg || GetAncestor(info.hwndCapture, GA_ROOT) == fg;
 }
 } // namespace
 
@@ -169,13 +240,16 @@ bool MouseModeModule::IsDesktopShellWindow(HWND hwnd)
            lstrcmpiW(exe.c_str(), L"SearchHost.exe") == 0;
 }
 
-MouseModeLogic::Signals MouseModeModule::ProbeSignals(std::string *outFgTag)
+MouseModeLogic::Signals MouseModeModule::ProbeSignals(std::string *outFgTag,
+                                                      std::string *outDetail)
 {
     MouseModeLogic::Signals signals;
 
     HWND fg = GetForegroundWindow();
     if (outFgTag)
         *outFgTag = WindowTag(fg);
+    if (outDetail)
+        outDetail->clear();
 
     // 没有前台窗口（锁屏 / UAC 安全桌面）或前台就是桌面/shell 表面
     //（桌面、任务栏、任务视图、开始菜单）：没有"应用捕获指针"这回事，
@@ -192,24 +266,49 @@ MouseModeLogic::Signals MouseModeModule::ProbeSignals(std::string *outFgTag)
         signals.cursorHidden = (ci.flags & CURSOR_SHOWING) == 0;
     }
 
-    // 2. 光标被 ClipCursor 锁在明显小于所在显示器的区域
+    // 2. 前台所在显示器 + ClipCursor 裁剪
+    RECT monitor = {};
+    const HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    const bool hasMonitor = mon && GetMonitorInfoW(mon, &mi);
+    if (hasMonitor)
+        monitor = mi.rcMonitor;
+
     RECT clip = {};
-    if (GetClipCursor(&clip))
+    const bool hasClip = GetClipCursor(&clip) != FALSE;
+    if (hasClip && hasMonitor)
     {
-        HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi = {};
-        mi.cbSize = sizeof(mi);
-        if (mon && GetMonitorInfoW(mon, &mi))
+        signals.cursorClipped = MouseModeLogic::IsClipSignificantlySmaller(
+            (int64_t)clip.right - clip.left,
+            (int64_t)clip.bottom - clip.top,
+            (int64_t)monitor.right - monitor.left,
+            (int64_t)monitor.bottom - monitor.top);
+        if (signals.cursorClipped && outDetail)
+            *outDetail = "clip";
+
+        // 3. 窗口化 3D 游戏：大窗口（客户区接近满屏）里 ClipCursor 到窗口，
+        //    面积阈值判不出来，按"限制在前台窗口内"再认一次。
+        //    只在光标隐藏时采信，光标可见时拖动窗口也会出现类似状态。
+        if (!signals.cursorClipped && signals.cursorHidden &&
+            ClipConfinesToWindow(fg, clip, monitor))
         {
-            signals.cursorClipped = MouseModeLogic::IsClipSignificantlySmaller(
-                (int64_t)clip.right - clip.left,
-                (int64_t)clip.bottom - clip.top,
-                (int64_t)mi.rcMonitor.right - mi.rcMonitor.left,
-                (int64_t)mi.rcMonitor.bottom - mi.rcMonitor.top);
+            signals.cursorCapturedWindow = true;
+            if (outDetail && outDetail->empty())
+                *outDetail = "clip-window";
         }
     }
 
-    // 3. 光标隐藏时要结合全屏状态区分"游戏捕获指针"与桌面"键入时隐藏指针"；
+    // 4. 另一种窗口化捕获：只 SetCapture、不调 ClipCursor 的引擎。
+    if (!signals.cursorCapturedWindow && signals.cursorHidden &&
+        ForegroundThreadHoldsCapture(fg))
+    {
+        signals.cursorCapturedWindow = true;
+        if (outDetail && outDetail->empty())
+            *outDetail = "setcapture";
+    }
+
+    // 5. 光标隐藏时要结合全屏状态区分"游戏捕获指针"与桌面"键入时隐藏指针"；
     //    光标状态读不到时则作为兜底。光标可见且可信时跳过这次 shell 调用。
     if (signals.cursorHidden || !signals.cursorStateKnown)
     {
@@ -238,7 +337,8 @@ void MouseModeModule::MonitorLoop()
             const auto now = std::chrono::steady_clock::now();
 
             std::string fgTag;
-            const MouseModeLogic::Signals signals = ProbeSignals(&fgTag);
+            std::string detail;
+            const MouseModeLogic::Signals signals = ProbeSignals(&fgTag, &detail);
             const MouseModeLogic::Decision decision = MouseModeLogic::Decide(signals);
 
             const bool foregroundChanged = (fgTag != m_lastFgTag);
@@ -268,14 +368,17 @@ void MouseModeModule::MonitorLoop()
                     Logger::Get().Info("MouseModeModule: 建议 ",
                                        MouseModeLogic::ModeName(decision.mode),
                                        " 模式 (", MouseModeLogic::ReasonName(decision.reason),
-                                       ")，前台 ", fgTag);
+                                       ")，前台 ", fgTag,
+                                       detail.empty() ? "" : "，捕获=", detail);
                 }
                 else
                 {
                     Logger::Get().Debug("MouseModeModule: 当前建议 ",
                                         MouseModeLogic::ModeName(decision.mode),
                                         " (", MouseModeLogic::ReasonName(decision.reason),
-                                        ")，前台 ", fgTag, "，暂无客户端");
+                                        ")，前台 ", fgTag,
+                                        detail.empty() ? "" : "，捕获=", detail,
+                                        "，暂无客户端");
                 }
             }
         }
