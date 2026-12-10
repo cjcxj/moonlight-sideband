@@ -229,18 +229,28 @@ bool RenderCursorFramePixels(HCURSOR h, int frame, int w, int hgt, std::vector<u
     return ok != FALSE;
 }
 
-// 读方案角色对应的 .cur/.ani 路径；空字符串 = 内置（无文件可重载）。
 std::wstring ReadSchemePath(const wchar_t *regName)
 {
-    HKEY key = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", 0, KEY_READ, &key) != ERROR_SUCCESS)
-        return std::wstring();
+    constexpr auto key = L"Control Panel\\Cursors";
+    // RegGetValueW 在检查 REG_SZ 前展开 REG_EXPAND_SZ；LoadImageW 本身不展开环境变量。
+    DWORD bytes = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, key, regName, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS ||
+        bytes <= sizeof(wchar_t))
+        return {};
+    std::vector<wchar_t> path(bytes / sizeof(wchar_t) + 1);
+    if (RegGetValueW(HKEY_CURRENT_USER, key, regName, RRF_RT_REG_SZ, nullptr, path.data(), &bytes) != ERROR_SUCCESS)
+        return {};
+    return path.data();
+}
 
-    wchar_t path[MAX_PATH] = L"";
-    DWORD pathLen = (DWORD)sizeof(path), type = 0;
-    RegQueryValueExW(key, regName, NULL, &type, (BYTE *)path, &pathLen);
-    RegCloseKey(key);
-    return std::wstring(path);
+SIZE CursorBitmapSize(const ICONINFO &info)
+{
+    BITMAP bmp{};
+    HBITMAP bitmap = info.hbmColor ? info.hbmColor : info.hbmMask;
+    if (!bitmap || !GetObjectW(bitmap, sizeof(bmp), &bmp))
+        return {};
+    // 单色光标把 AND / XOR 两张掩码上下叠在 hbmMask 里。
+    return {bmp.bmWidth, info.hbmColor ? bmp.bmHeight : bmp.bmHeight / 2};
 }
 } // namespace
 
@@ -357,18 +367,7 @@ int CursorEngine::MatchSchemeRole(HCURSOR cur, const std::vector<uint32_t> &curP
         ICONINFO ci2 = {0};
         if (GetIconInfo(candidate, &ci2))
         {
-            int cw = 0, ch = 0;
-            BITMAP bmp;
-            if (ci2.hbmColor && GetObject(ci2.hbmColor, sizeof(bmp), &bmp))
-            {
-                cw = bmp.bmWidth;
-                ch = bmp.bmHeight;
-            }
-            else if (ci2.hbmMask && GetObject(ci2.hbmMask, sizeof(bmp), &bmp))
-            {
-                cw = bmp.bmWidth;
-                ch = bmp.bmHeight / 2;
-            }
+            const auto [cw, ch] = CursorBitmapSize(ci2);
 
             if (cw == nativeW && ch == nativeH &&
                 static_cast<int>(ci2.xHotspot) == hotX &&
@@ -428,11 +427,15 @@ HCURSOR CursorEngine::GetRoleCursor(int role, int size)
     }
 
     const std::wstring path = ReadSchemePath(kSchemeRoles[role].regName);
-    if (path.empty())
-        return NULL; // 内置方案没有文件可重载，交给缩放兜底
-
-    HCURSOR h = (HCURSOR)LoadImageW(NULL, path.c_str(), IMAGE_CURSOR,
-                                    size, size, LR_LOADFROMFILE);
+    HCURSOR h = NULL;
+    if (!path.empty())
+        h = (HCURSOR)LoadImageW(NULL, path.c_str(), IMAGE_CURSOR, size, size, LR_LOADFROMFILE);
+    else
+    {
+        HCURSOR shared = LoadCursorW(NULL, MAKEINTRESOURCEW(kSchemeRoles[role].builtinIdc));
+        if (shared)
+            h = (HCURSOR)CopyImage(shared, IMAGE_CURSOR, size, size, LR_COPYFROMRESOURCE);
+    }
     if (h)
         m_roleCursors.push_back({role, size, h});
     return h;
@@ -528,19 +531,7 @@ void CursorEngine::CaptureAndSend()
     if (!GetIconInfo(ci.hCursor, &ii))
         return;
 
-    int orgW = 32, orgH = 32;
-    BITMAP bmp;
-
-    if (ii.hbmColor && GetObject(ii.hbmColor, sizeof(bmp), &bmp))
-    {
-        orgW = bmp.bmWidth;
-        orgH = bmp.bmHeight;
-    }
-    else if (ii.hbmMask && GetObject(ii.hbmMask, sizeof(bmp), &bmp))
-    {
-        orgW = bmp.bmWidth;
-        orgH = bmp.bmHeight / 2;
-    }
+    const auto [orgW, orgH] = CursorBitmapSize(ii);
 
     if (ii.hbmColor)
         DeleteObject(ii.hbmColor);
@@ -564,7 +555,7 @@ void CursorEngine::CaptureAndSend()
     // .cur/.ani 按目标尺寸重载 —— 多分辨率文件按档位精确选取，与 Windows
     // 实际显示一致；应用自绘光标识别不出角色，保持原样输出。
     HCURSOR drawCursor = ci.hCursor;
-    bool rebuiltFromFile = false;
+    bool rebuilt = false;
     bool needNormalize = CursorSize::NeedsResize(orgW, orgH, expectedTierSize);
 
     if (needNormalize)
@@ -608,13 +599,7 @@ void CursorEngine::CaptureAndSend()
             ICONINFO ri = {0};
             if (reloaded && GetIconInfo(reloaded, &ri))
             {
-                int rw = 0, rh = 0;
-                BITMAP rb;
-                if (ri.hbmColor && GetObject(ri.hbmColor, sizeof(rb), &rb))
-                {
-                    rw = rb.bmWidth;
-                    rh = rb.bmHeight;
-                }
+                const auto [rw, rh] = CursorBitmapSize(ri);
                 if (ri.hbmColor)
                     DeleteObject(ri.hbmColor);
                 if (ri.hbmMask)
@@ -633,7 +618,7 @@ void CursorEngine::CaptureAndSend()
                         frames = anim.first;
                         delay = anim.second;
                     }
-                    rebuiltFromFile = true;
+                    rebuilt = true;
                 }
                 else
                 {
@@ -643,17 +628,13 @@ void CursorEngine::CaptureAndSend()
             }
             else
             {
-                Logger::Get().Debug("[光标匹配] role=", role, " 重载失败（方案文件缺失或加载失败）");
+                Logger::Get().Debug("[光标匹配] role=", role, " 方案光标重载失败");
             }
         }
     }
 
     // 未识别出系统方案（应用自绘光标）时保持原样输出：Windows 显示自定义
     // 光标就是它的位图尺寸，不做 DPI 档位放大，我们也不应擅自缩放。
-    Logger::Get().Debug("[光标捕获] DPI:", currentDpi, "| 原始:", orgW, "x", orgH,
-                        "| 目标:", expectedTierSize,
-                        rebuiltFromFile ? "| 已按方案文件重建" : "");
-
     int sheetW = finalSizeW;
     int sheetH = finalSizeH * frames;
 
@@ -805,7 +786,9 @@ void CursorEngine::CaptureAndSend()
     {
         mLastCursor = ci.hCursor;
         mLastSentSize = expectedTierSize;
-        Logger::Get().Debug("CursorEngine: 发送光标 Hash=", hash);
+        Logger::Get().Debug("[光标捕获] DPI:", currentDpi, "| 原始:", orgW, "x", orgH,
+                            "| 目标:", expectedTierSize, "| 输出单帧:", finalSizeW, "x", finalSizeH,
+                            "| 帧数:", frames, "| Hash:", hash, rebuilt ? "| 已按方案重建" : "");
         m_net.BroadcastCursor(hash, hotX, hotY, frames, delay, m_pngBuffer);
     }
 }
