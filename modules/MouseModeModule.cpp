@@ -135,8 +135,11 @@ bool ForegroundThreadHoldsCapture(HWND fg)
     if (!GetGUIThreadInfo(threadId, &info) || info.hwndCapture == nullptr)
         return false;
 
-    // 捕获窗口可能挂在前台窗口的子树上；只认属于前台窗口树的捕获。
-    return info.hwndCapture == fg || GetAncestor(info.hwndCapture, GA_ROOT) == fg;
+    // 捕获窗口可能是前台窗口的子孙（渲染子窗口），也可能是前台窗口拥有的
+    // 弹出窗口：GA_ROOT 覆盖前者，GA_ROOTOWNER 沿 owner 链覆盖后者。
+    return info.hwndCapture == fg ||
+           GetAncestor(info.hwndCapture, GA_ROOT) == fg ||
+           GetAncestor(info.hwndCapture, GA_ROOTOWNER) == fg;
 }
 } // namespace
 
@@ -325,6 +328,12 @@ MouseModeLogic::Signals MouseModeModule::ProbeSignals(std::string *outFgTag,
 
 void MouseModeModule::MonitorLoop()
 {
+    // clip / 客户区 / 显示器矩形必须同处物理像素坐标系。窗口坐标的虚拟化
+    // 取决于“调用线程”的 DPI awareness，而不是目标窗口的 awareness；本进程
+    // manifest 已声明 PerMonitorV2，新线程默认继承，这里再显式固定一次，
+    // 防止将来进程上下文变化让三套矩形错位（150% 缩放下的判断依据）。
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
     Logger::Get().Debug("MouseModeModule: 监控线程已启动");
 
     // 同一故障最多 30 秒记一条，避免刷屏
