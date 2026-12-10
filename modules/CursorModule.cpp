@@ -349,7 +349,7 @@ int CursorEngine::MatchSchemeRole(const std::vector<uint32_t> &curPixels, int na
             fromFile = candidate != NULL;
         }
         if (!candidate)
-            candidate = LoadCursorW(NULL, MAKEINTRESOURCEW(kSchemeRoles[i].builtinId));
+            candidate = LoadCursorW(NULL, MAKEINTRESOURCEW(kSchemeRoles[i].builtinIdc));
 
         if (!candidate)
             continue;
