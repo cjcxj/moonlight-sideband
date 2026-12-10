@@ -10,6 +10,7 @@
  */
 
 #include "CursorModule.hpp"
+#include "CursorSizeLogic.hpp"
 #include "cursor/CaretEngine.hpp"
 #include "Logger.hpp"
 #include "SidebandProtocol.hpp"
@@ -155,6 +156,108 @@ int CursorEngine::GetTargetSize()
     return std::clamp(s_size, 32, 256);
 }
 
+namespace
+{
+// 系统光标方案角色（HKCU\Control Panel\Cursors 的 value 名 + 内置 IDC 兜底）。
+// 顺序无关紧要；匹配按像素+热点+帧数逐个比对。
+struct SchemeRoleDef
+{
+    const wchar_t *regName;
+    WORD builtinIdc;
+};
+
+const SchemeRoleDef kSchemeRoles[] = {
+    {L"Arrow", 32512},       // IDC_ARROW
+    {L"IBeam", 32513},       // IDC_IBEAM
+    {L"Wait", 32514},        // IDC_WAIT
+    {L"Crosshair", 32515},   // IDC_CROSS
+    {L"UpArrow", 32516},     // IDC_UPARROW
+    {L"SizeNWSE", 32642},    // IDC_SIZENWSE
+    {L"SizeNESW", 32643},    // IDC_SIZENESW
+    {L"SizeWE", 32644},      // IDC_SIZEWE
+    {L"SizeNS", 32645},      // IDC_SIZENS
+    {L"SizeAll", 32646},     // IDC_SIZEALL
+    {L"No", 32648},          // IDC_NO
+    {L"Hand", 32649},        // IDC_HAND
+    {L"AppStarting", 32650}, // IDC_APPSTARTING
+    {L"Help", 32651},        // IDC_HELP
+    {L"NWPen", 32631},       // IDC_PEN
+    {L"Pin", 32671},         // IDC_PIN
+    {L"Person", 32672},      // IDC_PERSON
+};
+constexpr int kSchemeRoleCount = (int)(sizeof(kSchemeRoles) / sizeof(kSchemeRoles[0]));
+
+// 把光标第 frame 帧按 w×h 画到黑底 32bpp DIB，取回像素。
+// 用于方案角色匹配：当前光标与候选角色用同一条渲染路径比对，动画光标
+// 也统一取第 0 帧，避免"当前帧 != 首帧"的误判。
+bool RenderCursorFramePixels(HCURSOR h, int frame, int w, int hgt, std::vector<uint32_t> &out)
+{
+    if (!h || w <= 0 || hgt <= 0)
+        return false;
+
+    HDC screen = GetDC(NULL);
+    HDC mem = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    if (!mem)
+        return false;
+
+    BITMAPINFOHEADER bi = {sizeof(bi)};
+    bi.biWidth = w;
+    bi.biHeight = -hgt;
+    bi.biPlanes = 1;
+    bi.biBitCount = 32;
+    bi.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(mem, (BITMAPINFO *)&bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits)
+    {
+        if (bmp)
+            DeleteObject(bmp);
+        DeleteDC(mem);
+        return false;
+    }
+
+    HGDIOBJ old = SelectObject(mem, bmp);
+    RECT rc = {0, 0, w, hgt};
+    FillRect(mem, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    BOOL ok = DrawIconEx(mem, 0, 0, h, w, hgt, (UINT)std::max(0, frame), NULL, DI_NORMAL);
+    if (ok)
+        out.assign((const uint32_t *)bits, (const uint32_t *)bits + (size_t)w * hgt);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    return ok != FALSE;
+}
+
+// 读方案角色对应的 .cur/.ani 路径；空字符串 = 内置（无文件可重载）。
+std::wstring ReadSchemePath(const wchar_t *regName)
+{
+    HKEY key = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return std::wstring();
+
+    wchar_t path[MAX_PATH] = L"";
+    DWORD pathLen = (DWORD)sizeof(path), type = 0;
+    RegQueryValueExW(key, regName, NULL, &type, (BYTE *)path, &pathLen);
+    RegCloseKey(key);
+    return std::wstring(path);
+}
+
+// FNV-1a 64：角色匹配缓存用，防止 HCURSOR 句柄被系统复用后误判。
+uint64_t HashCursorPixels(const std::vector<uint32_t> &pixels)
+{
+    uint64_t h = 1469598103934665603ULL;
+    const uint8_t *p = (const uint8_t *)pixels.data();
+    const size_t bytes = pixels.size() * sizeof(uint32_t);
+    for (size_t i = 0; i < bytes; ++i)
+    {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+} // namespace
+
 UINT CursorEngine::GetCursorMonitorDPI()
 {
     POINT pt;
@@ -178,16 +281,15 @@ UINT CursorEngine::GetCursorMonitorDPI()
     return mLastDpi;
 }
 
-int CursorEngine::GetExpectedSystemCursorSize(int baseSize, UINT dpi)
+int CursorEngine::GetExpectedCursorSize(UINT dpi)
 {
-    int calculated = MulDiv(baseSize, dpi, 96);
-    if (calculated >= 96)
-        return 96;
-    if (calculated >= 64)
-        return 64;
-    if (calculated >= 48)
-        return 48;
-    return 32;
+    // 标称档位随 DPI 阶梯变化（32/48/64/96/128）；指针大小滑杆（CursorBaseSize）
+    // 在标称值基础上按 base/32 放大。Windows 显示的就是这个尺寸，客户端按
+    // PNG 1:1 绘制，因此这里必须与之对齐。
+    int nominal = GetSystemMetricsForDpi(SM_CXCURSOR, dpi);
+    if (nominal <= 0) // 旧系统无该 API 或调用失败：退回按 DPI 缩放 32 基准
+        nominal = MulDiv(32, (int)dpi, 96);
+    return CursorSize::EffectiveSize(GetTargetSize(), nominal);
 }
 
 std::pair<int, int> CursorEngine::GetAnimInfo(HCURSOR h)
@@ -221,10 +323,168 @@ CursorEngine::CursorEngine(SidebandServer &net)
 
 CursorEngine::~CursorEngine()
 {
+    ClearRoleCache();
     FreeResources();
     if (m_hUser32)
         FreeLibrary(m_hUser32);
     Gdiplus::GdiplusShutdown(m_token);
+}
+
+int CursorEngine::MatchSchemeRole(const std::vector<uint32_t> &curPixels, int nativeW, int nativeH,
+                                  int hotX, int hotY, int frameCount)
+{
+    if (curPixels.empty())
+        return -1;
+
+    for (int i = 0; i < kSchemeRoleCount; ++i)
+    {
+        bool fromFile = false;
+        HCURSOR candidate = NULL;
+
+        const std::wstring path = ReadSchemePath(kSchemeRoles[i].regName);
+        if (!path.empty())
+        {
+            candidate = (HCURSOR)LoadImageW(NULL, path.c_str(), IMAGE_CURSOR,
+                                            nativeW, nativeH, LR_LOADFROMFILE);
+            fromFile = candidate != NULL;
+        }
+        if (!candidate)
+            candidate = LoadCursorW(NULL, MAKEINTRESOURCEW(kSchemeRoles[i].builtinId));
+
+        if (!candidate)
+            continue;
+
+        bool matched = false;
+        ICONINFO ci2 = {0};
+        if (GetIconInfo(candidate, &ci2))
+        {
+            int cw = 0, ch = 0;
+            BITMAP bmp;
+            if (ci2.hbmColor && GetObject(ci2.hbmColor, sizeof(bmp), &bmp))
+            {
+                cw = bmp.bmWidth;
+                ch = bmp.bmHeight;
+            }
+            else if (ci2.hbmMask && GetObject(ci2.hbmMask, sizeof(bmp), &bmp))
+            {
+                cw = bmp.bmWidth;
+                ch = bmp.bmHeight / 2;
+            }
+
+            if (cw == nativeW && ch == nativeH &&
+                static_cast<int>(ci2.xHotspot) == hotX &&
+                static_cast<int>(ci2.yHotspot) == hotY)
+            {
+                DWORD candFrames = 1;
+                if (m_pGetCursorFrameInfo)
+                {
+                    DWORD rate = 0;
+                    if (!m_pGetCursorFrameInfo(candidate, 0, 0, &rate, &candFrames) || candFrames == 0)
+                        candFrames = 1;
+                }
+                std::vector<uint32_t> candPixels;
+                if (static_cast<int>(candFrames) == frameCount &&
+                    RenderCursorFramePixels(candidate, 0, nativeW, nativeH, candPixels) &&
+                    candPixels == curPixels)
+                    matched = true;
+            }
+
+            if (ci2.hbmColor)
+                DeleteObject(ci2.hbmColor);
+            if (ci2.hbmMask)
+                DeleteObject(ci2.hbmMask);
+        }
+
+        if (fromFile)
+            DestroyCursor(candidate);
+
+        if (matched)
+            return i;
+    }
+    return -1;
+}
+
+HCURSOR CursorEngine::GetRoleCursor(int role, int size)
+{
+    if (role < 0 || role >= kSchemeRoleCount || size <= 0)
+        return NULL;
+
+    for (const auto &e : m_roleCursors)
+        if (e.role == role && e.size == size && e.handle)
+            return e.handle;
+
+    // 只清掉旧尺寸的条目；同尺寸不同角色保留，避免 Arrow/IBeam 来回切换时抖动
+    for (auto it = m_roleCursors.begin(); it != m_roleCursors.end();)
+    {
+        if (it->size != size)
+        {
+            if (it->handle)
+                DestroyCursor(it->handle);
+            it = m_roleCursors.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    const std::wstring path = ReadSchemePath(kSchemeRoles[role].regName);
+    if (path.empty())
+        return NULL; // 内置方案没有文件可重载，交给缩放兜底
+
+    HCURSOR h = (HCURSOR)LoadImageW(NULL, path.c_str(), IMAGE_CURSOR,
+                                    size, size, LR_LOADFROMFILE);
+    if (h)
+        m_roleCursors.push_back({role, size, h});
+    return h;
+}
+
+void CursorEngine::ClearRoleCache()
+{
+    for (auto &e : m_roleCursors)
+        if (e.handle)
+            DestroyCursor(e.handle);
+    m_roleCursors.clear();
+    m_matchedHandle = NULL;
+    m_matchedHash = 0;
+    m_matchedRole = -1;
+}
+
+bool CursorEngine::ScaleSheetToTarget(int frames, int frameW, int frameH,
+                                      int targetW, int targetH, int &ioHotX, int &ioHotY)
+{
+    if (frames <= 0 || frameW <= 0 || frameH <= 0 || targetW <= 0 || targetH <= 0)
+        return false;
+
+    std::vector<uint32_t> out((size_t)targetW * targetH * frames, 0);
+    bool okAll = true;
+    for (int f = 0; f < frames && okAll; ++f)
+    {
+        // 缓冲区是黑底合成后的预乘 alpha（A<<24 | 黑底RGB），用 PARGB 解释
+        // 做双三次缩放最正确，不会在边缘产生黑边/白边。
+        Gdiplus::Bitmap src(frameW, frameH, frameW * 4, PixelFormat32bppPARGB,
+                            (BYTE *)(m_rawPixels.data() + (size_t)f * frameW * frameH));
+        Gdiplus::Bitmap dst(targetW, targetH, targetW * 4, PixelFormat32bppPARGB,
+                            (BYTE *)(out.data() + (size_t)f * targetW * targetH));
+        Gdiplus::Graphics g(&dst);
+        g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+        if (g.DrawImage(&src, Gdiplus::Rect(0, 0, targetW, targetH)) != Gdiplus::Ok)
+            okAll = false;
+    }
+
+    if (!okAll)
+    {
+        // 缩放失败就维持原尺寸发送，总比发一张损坏的图强
+        Logger::Get().Warning("CursorEngine: 光标缩放失败，保持原始尺寸发送");
+        return false;
+    }
+
+    m_rawPixels.swap(out);
+    ioHotX = CursorSize::ScaleHotspot(ioHotX, frameW, targetW);
+    ioHotY = CursorSize::ScaleHotspot(ioHotY, frameH, targetH);
+    return true;
 }
 
 void CursorEngine::ResetAfterDisplayChange()
@@ -234,6 +494,7 @@ void CursorEngine::ResetAfterDisplayChange()
     // mLastMonitor=NULL 强制重查 DPI；mLastCursor=NULL 强制重发一帧当前光标。
     // 注意必须在捕获线程（WorkerLoop）调用。
     mLastCursor = NULL;
+    mLastSentSize = -1;
     mLastMonitor = NULL;
     m_isDpiChanging = false;
     mLastDpiCheckTime = std::chrono::steady_clock::time_point{};
@@ -260,23 +521,7 @@ void CursorEngine::CaptureAndSend()
         return;
 
     UINT currentDpi = GetCursorMonitorDPI();
-    int expectedTierSize = GetExpectedSystemCursorSize(32, currentDpi);
-
-    // 光标大小设置（注册表 CursorBaseSize）变化检测。
-    // Windows 改指针大小滑块时是原位重建共享光标（IDC_ARROW 等）的位图内容：
-    // HCURSOR 句柄值不变，仅靠下面的句柄比较永远检测不到 → 发出去的光标
-    // 尺寸不跟随系统设置变化（问题 2 根因）。每 2 秒轮询一次注册表，
-    // 变化时作废句柄缓存强制重捕，新尺寸的位图随下一帧发出。
-    int targetSize = GetTargetSize();
-    if (mLastTargetSize == -1)
-        mLastTargetSize = targetSize;
-    else if (targetSize != mLastTargetSize)
-    {
-        Logger::Get().Info("CursorEngine: 光标大小设置变更 ", mLastTargetSize, " -> ",
-                           targetSize, "，强制重捕");
-        mLastTargetSize = targetSize;
-        mLastCursor = NULL;
-    }
+    int expectedTierSize = GetExpectedCursorSize(currentDpi);
 
     if (mLastTierSize == -1)
         mLastTierSize = expectedTierSize;
@@ -290,18 +535,20 @@ void CursorEngine::CaptureAndSend()
         }
         else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - m_dpiChangeStartTime).count() > 500)
         {
-            // 档位差异稳定超过 500ms：DPI 真的变了（典型场景就是切换显示器，
-            // 两个屏幕缩放比例不同）。原版 windows-cursor-streamer 在这里
-            // RestartApplication() 整进程重启来刷新资源；本进程是常驻服务，
-            // 重启会断掉所有客户端连接，改为进程内软重置：接受新档位并作废
-            // 旧光标缓存，下一帧按新档位正常捕获。
-            // 不更新 mLastTierSize 的话这个分支每帧都 return，捕获会永久停止
-            //（这正是"切换屏幕后捕获不到光标"的根因）。
+            // 档位差异稳定超过 500ms：DPI / 指针大小真的变了（切屏是典型场景）。
+            // 关键事实：Windows 按进程首次加载时的 DPI 档位缓存共享光标位图，
+            // 切屏、改缩放、改指针大小都不会让本进程重新加载 —— 软重置只能
+            // 作废自己的缓存，重捕回来的仍是旧档位位图（实测切到 150% 屏后
+            // 持续发送 32x32，重启进程才变 48x48）。
+            // 因此这里除作废缓存外，后续捕获还要走方案重载/缩放把位图归一化
+            // 到新档位（见下方 needNormalize 分支）。
             Logger::Get().Info("CursorEngine: 光标档位变更 ", mLastTierSize, " -> ",
-                               expectedTierSize, "，重置捕获状态");
+                               expectedTierSize, "，重建光标资源");
             mLastTierSize = expectedTierSize;
             m_isDpiChanging = false;
             mLastCursor = NULL;
+            mLastSentSize = -1;
+            ClearRoleCache();
         }
         return;
     }
@@ -310,7 +557,8 @@ void CursorEngine::CaptureAndSend()
         m_isDpiChanging = false;
     }
 
-    if (ci.hCursor == mLastCursor)
+    // 句柄和目标尺寸都没变才跳过。切屏后句柄往往不变但目标尺寸变了，必须重发。
+    if (ci.hCursor == mLastCursor && expectedTierSize == mLastSentSize)
         return;
 
     auto [frames, delay] = GetAnimInfo(ci.hCursor);
@@ -321,13 +569,11 @@ void CursorEngine::CaptureAndSend()
 
     int orgW = 32, orgH = 32;
     BITMAP bmp;
-    bool hasColor = false;
 
     if (ii.hbmColor && GetObject(ii.hbmColor, sizeof(bmp), &bmp))
     {
         orgW = bmp.bmWidth;
         orgH = bmp.bmHeight;
-        hasColor = true;
     }
     else if (ii.hbmMask && GetObject(ii.hbmMask, sizeof(bmp), &bmp))
     {
@@ -350,10 +596,86 @@ void CursorEngine::CaptureAndSend()
         return;
     }
 
-    Logger::Get().Debug("[光标捕获] DPI:", currentDpi, "| 尺寸:", orgW, "x", orgH);
-
     int hotX = std::clamp(static_cast<int>(ii.xHotspot), 0, finalSizeW - 1);
     int hotY = std::clamp(static_cast<int>(ii.yHotspot), 0, finalSizeH - 1);
+
+    // 目标尺寸归一化，两种手段：
+    //   1) 当前光标是系统方案光标（Arrow/Wait/...）→ 从 .cur/.ani 按目标
+    //      尺寸重载：多分辨率文件按档位精确选取，与 Windows 实际显示一致；
+    //   2) 应用自绘光标（游戏准星等）无法重载 → 提取像素后高质量缩放。
+    HCURSOR drawCursor = ci.hCursor;
+    bool rebuiltFromFile = false;
+    bool needNormalize = CursorSize::NeedsResize(orgW, orgH, expectedTierSize);
+
+    if (needNormalize)
+    {
+        // 当前光标第 0 帧像素：用于角色匹配；句柄 + 像素哈希都一致才复用缓存，
+        // 防止系统复用句柄值后把新光标误认成旧角色。
+        std::vector<uint32_t> curPixels;
+        const bool havePixels = RenderCursorFramePixels(ci.hCursor, 0, orgW, orgH, curPixels);
+        const uint64_t curHash = havePixels ? HashCursorPixels(curPixels) : 0;
+
+        int role = -1;
+        if (havePixels && m_matchedHandle == ci.hCursor && m_matchedHash == curHash)
+            role = m_matchedRole;
+        else if (havePixels)
+        {
+            role = MatchSchemeRole(curPixels, orgW, orgH, hotX, hotY, frames);
+            m_matchedHandle = ci.hCursor;
+            m_matchedHash = curHash;
+            m_matchedRole = role;
+        }
+
+        if (role >= 0)
+        {
+            HCURSOR reloaded = GetRoleCursor(role, expectedTierSize);
+            ICONINFO ri = {0};
+            if (reloaded && GetIconInfo(reloaded, &ri))
+            {
+                int rw = 0, rh = 0;
+                BITMAP rb;
+                if (ri.hbmColor && GetObject(ri.hbmColor, sizeof(rb), &rb))
+                {
+                    rw = rb.bmWidth;
+                    rh = rb.bmHeight;
+                }
+                if (ri.hbmColor)
+                    DeleteObject(ri.hbmColor);
+                if (ri.hbmMask)
+                    DeleteObject(ri.hbmMask);
+
+                if (rw == expectedTierSize && rh == expectedTierSize)
+                {
+                    drawCursor = reloaded;
+                    finalSizeW = rw;
+                    finalSizeH = rh;
+                    hotX = std::clamp(static_cast<int>(ri.xHotspot), 0, finalSizeW - 1);
+                    hotY = std::clamp(static_cast<int>(ri.yHotspot), 0, finalSizeH - 1);
+                    auto anim = GetAnimInfo(reloaded);
+                    if (anim.first > 0)
+                    {
+                        frames = anim.first;
+                        delay = anim.second;
+                    }
+                    rebuiltFromFile = true;
+                }
+            }
+        }
+    }
+
+    // 未匹配到系统方案（应用自绘光标，如游戏准星）：Windows 不会按屏幕 DPI
+    // 放大自定义光标，只受指针大小设置（base）影响 —— 因此以原生尺寸为基准
+    // 按 base/32 放大，而不是套 DPI 档位。默认 base=32 时保持原样输出，
+    // 避免把准星放大糊掉。宽高各自换算，兼容非正方形自定义光标。
+    int customTargetW = CursorSize::MagnifySize(orgW, GetTargetSize());
+    int customTargetH = CursorSize::MagnifySize(orgH, GetTargetSize());
+    bool scaleCustom = !rebuiltFromFile &&
+                       (orgW != customTargetW || orgH != customTargetH);
+
+    Logger::Get().Debug("[光标捕获] DPI:", currentDpi, "| 原始:", orgW, "x", orgH,
+                        "| 目标:", expectedTierSize,
+                        rebuiltFromFile ? "| 已按方案文件重建"
+                                        : (scaleCustom ? "| 将高质量缩放" : ""));
 
     int sheetW = finalSizeW;
     int sheetH = finalSizeH * frames;
@@ -367,13 +689,13 @@ void CursorEngine::CaptureAndSend()
     SelectObject(m_hMemDC, m_hBmpB);
     FillRect(m_hMemDC, &allRc, (HBRUSH)GetStockObject(BLACK_BRUSH));
     for (int i = 0; i < frames; ++i)
-        DrawIconEx(m_hMemDC, 0, i * finalSizeH, ci.hCursor, finalSizeW, finalSizeH, i, NULL, DI_NORMAL);
+        DrawIconEx(m_hMemDC, 0, i * finalSizeH, drawCursor, finalSizeW, finalSizeH, i, NULL, DI_NORMAL);
 
     // 白底
     SelectObject(m_hMemDC, m_hBmpW);
     FillRect(m_hMemDC, &allRc, (HBRUSH)GetStockObject(WHITE_BRUSH));
     for (int i = 0; i < frames; ++i)
-        DrawIconEx(m_hMemDC, 0, i * finalSizeH, ci.hCursor, finalSizeW, finalSizeH, i, NULL, DI_NORMAL);
+        DrawIconEx(m_hMemDC, 0, i * finalSizeH, drawCursor, finalSizeW, finalSizeH, i, NULL, DI_NORMAL);
 
     int totalPixels = sheetW * sheetH;
     m_rawPixels.resize(totalPixels);
@@ -445,6 +767,18 @@ void CursorEngine::CaptureAndSend()
         }
     }
 
+    // 非系统方案光标（应用自绘，如游戏准星）：无法从文件按档位重载，
+    // 按 base 目标尺寸做高质量缩放，热点同比例换算。
+    if (scaleCustom &&
+        ScaleSheetToTarget(frames, finalSizeW, finalSizeH, customTargetW, customTargetH,
+                           hotX, hotY))
+    {
+        finalSizeW = customTargetW;
+        finalSizeH = customTargetH;
+        sheetW = finalSizeW;
+        sheetH = finalSizeH * frames;
+    }
+
     // CRC32
     size_t rawDataSize = m_rawPixels.size() * 4;
     uint32_t hash = CalculateCRC32(std::vector<uint8_t>(
@@ -505,6 +839,7 @@ void CursorEngine::CaptureAndSend()
     if (!m_pngBuffer.empty())
     {
         mLastCursor = ci.hCursor;
+        mLastSentSize = expectedTierSize;
         Logger::Get().Debug("CursorEngine: 发送光标 Hash=", hash);
         m_net.BroadcastCursor(hash, hotX, hotY, frames, delay, m_pngBuffer);
     }

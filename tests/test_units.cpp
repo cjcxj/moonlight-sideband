@@ -13,6 +13,7 @@
 #include "Json.hpp"
 #include "SidebandProtocol.hpp"
 #include "MouseModeLogic.hpp"
+#include "CursorSizeLogic.hpp"
 #include "cursor/CaretLogic.hpp"
 
 #include <cstdio>
@@ -769,6 +770,50 @@ static void TestMouseModeDebouncer()
     }
 }
 
+// 光标目标尺寸（切屏/指针大小归一化）
+static void TestCursorSizeLogic()
+{
+    using namespace CursorSize;
+
+    // 默认指针大小：目标 = 该 DPI 的标称档位（与 Windows 文档表一致）
+    CHECK_EQ_INT(EffectiveSize(32, 32), 32);   // 100%
+    CHECK_EQ_INT(EffectiveSize(32, 48), 48);   // 150%
+    CHECK_EQ_INT(EffectiveSize(32, 64), 64);   // 200%
+    CHECK_EQ_INT(EffectiveSize(32, 96), 96);   // 300%
+    CHECK_EQ_INT(EffectiveSize(32, 128), 128); // 400%
+
+    // 指针大小滑杆：按 base/32 在标称尺寸上放大
+    CHECK_EQ_INT(EffectiveSize(48, 32), 48);   // 150% 大小 @100%
+    CHECK_EQ_INT(EffectiveSize(48, 48), 72);   // 150% 大小 @150%
+    CHECK_EQ_INT(EffectiveSize(64, 32), 64);
+    CHECK_EQ_INT(EffectiveSize(256, 32), 256);
+
+    // 异常输入兜底（不崩、不返回 0）
+    CHECK_EQ_INT(EffectiveSize(0, 0), 16);
+    CHECK_EQ_INT(EffectiveSize(-5, -5), 16);
+    CHECK_EQ_INT(EffectiveSize(9999, 9999), 1024);
+
+    // 自定义光标：以原生尺寸为基准按 base/32 放大（默认不变）
+    CHECK_EQ_INT(MagnifySize(32, 32), 32);
+    CHECK_EQ_INT(MagnifySize(48, 32), 48);
+    CHECK_EQ_INT(MagnifySize(32, 64), 64);
+    CHECK_EQ_INT(MagnifySize(24, 48), 36);
+    CHECK_EQ_INT(MagnifySize(0, 64), 0);
+
+    // 是否需要归一化
+    CHECK(NeedsResize(32, 32, 48));
+    CHECK(!NeedsResize(48, 48, 48));
+    CHECK(NeedsResize(32, 40, 32)); // 非正方形也视为不一致
+
+    // 热点按比例换算并夹在目标位图内
+    CHECK_EQ_INT(ScaleHotspot(6, 32, 48), 9);
+    CHECK_EQ_INT(ScaleHotspot(16, 32, 48), 24);
+    CHECK_EQ_INT(ScaleHotspot(0, 32, 96), 0);
+    CHECK_EQ_INT(ScaleHotspot(31, 32, 48), 46);
+    CHECK_EQ_INT(ScaleHotspot(31, 32, 32), 31);
+    CHECK_EQ_INT(ScaleHotspot(5, 0, 32), 0);
+}
+
 int main()
 {
     std::printf("=== moonlight-sideband 单元测试 ===\n");
@@ -788,6 +833,7 @@ int main()
     TestCandidateWindowRectValidation();
     TestMouseModeLogic();
     TestMouseModeDebouncer();
+    TestCursorSizeLogic();
 
     std::printf("=== %d 项检查, %d 项失败 ===\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

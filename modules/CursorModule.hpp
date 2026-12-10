@@ -60,10 +60,9 @@ private:
     // 状态缓存
     HCURSOR mLastCursor = NULL;
     int mLastTierSize = -1;
-    // 光标大小设置缓存（注册表 CursorBaseSize，GetTargetSize 内部 2s 轮询）。
-    // -1 = 未初始化。变化时强制重捕：Windows 原位重建共享光标的位图内容，
-    // 句柄值不变，仅靠句柄比较检测不到尺寸变更。
-    int mLastTargetSize = -1;
+    // 最近一次成功发送的光标位图边长（归一化后的目标尺寸）。
+    // 句柄不变但目标尺寸变了（切屏/改指针大小）也必须重发。
+    int mLastSentSize = -1;
     std::chrono::steady_clock::time_point mLastProcessTime;
 
     // DPI 缓存
@@ -94,8 +93,38 @@ private:
     void FreeResources();
     int GetTargetSize();
     UINT GetCursorMonitorDPI();
-    int GetExpectedSystemCursorSize(int baseSize, UINT dpi);
+    // 当前光标所在显示器下，客户端应收到的光标像素边长：
+    // GetSystemMetricsForDpi(SM_CXCURSOR, dpi) 标称值 × 指针大小设置/32。
+    int GetExpectedCursorSize(UINT dpi);
     std::pair<int, int> GetAnimInfo(HCURSOR h);
+
+    // 系统光标方案重载：切屏后 GetIconInfo 仍返回进程启动档位的位图，
+    // 识别当前光标属于哪个方案角色（Arrow/Wait/...）后，按目标尺寸从
+    // .cur/.ani 重载 —— Windows 的多分辨率文件能选出精确档位，无缩放锯齿。
+    // curPixels 为当前光标第 0 帧像素（调用方渲染一次，避免重复绘制）。
+    // 返回角色下标，-1 = 非系统方案光标（应用自绘）或识别失败。
+    int MatchSchemeRole(const std::vector<uint32_t> &curPixels, int nativeW, int nativeH,
+                        int hotX, int hotY, int frameCount);
+    HCURSOR GetRoleCursor(int role, int size);
+    void ClearRoleCache();
+
+    // 未匹配到系统方案时的降级：对已提取的像素做高质量缩放（GDI+ 双三次），
+    // 保证尺寸正确、无明显锯齿；应用自绘光标无法从文件重载，只能走这里。
+    // 宽高分开给目标（自定义光标可能非正方形）；热点按各轴同比例换算。
+    // 返回 true = 缓冲区已换为新尺寸；false = 保持原尺寸（调用方不得改尺寸记录）。
+    bool ScaleSheetToTarget(int frames, int frameW, int frameH,
+                            int targetW, int targetH, int &ioHotX, int &ioHotY);
+
+    struct RoleCursorEntry
+    {
+        int role;
+        int size;
+        HCURSOR handle;
+    };
+    std::vector<RoleCursorEntry> m_roleCursors;
+    HCURSOR m_matchedHandle = NULL; // 方案角色匹配缓存（句柄 + 像素哈希防句柄复用误判）
+    uint64_t m_matchedHash = 0;
+    int m_matchedRole = -1;
 };
 
 namespace Caret {
