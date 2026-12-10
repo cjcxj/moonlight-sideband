@@ -577,15 +577,29 @@ void CursorEngine::CaptureAndSend()
             // 句柄直比不需要渲染；只有识别失败才渲染第 0 帧走像素兜底。
             role = MatchSchemeRole(ci.hCursor, std::vector<uint32_t>(), orgW, orgH,
                                    hotX, hotY, frames);
+            bool pixelTried = false;
             if (role < 0)
             {
                 std::vector<uint32_t> curPixels;
+                pixelTried = true;
                 if (RenderCursorFramePixels(ci.hCursor, 0, orgW, orgH, curPixels))
                     role = MatchSchemeRole(ci.hCursor, curPixels, orgW, orgH,
                                            hotX, hotY, frames);
             }
             m_matchedHandle = ci.hCursor;
             m_matchedRole = role;
+
+            if (role < 0)
+            {
+                HCURSOR arrow = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); // IDC_ARROW
+                char curHex[32] = "", arrowHex[32] = "";
+                std::snprintf(curHex, sizeof(curHex), "0x%llX", (unsigned long long)(uintptr_t)ci.hCursor);
+                std::snprintf(arrowHex, sizeof(arrowHex), "0x%llX", (unsigned long long)(uintptr_t)arrow);
+                Logger::Get().Debug("[光标匹配] 未识别 cur=", curHex, " IDC_ARROW=", arrowHex,
+                                    " 原始=", orgW, "x", orgH, " 热点=(", hotX, ",", hotY,
+                                    ") 帧=", frames, " 基值=", GetTargetSize(),
+                                    " 目标=", expectedTierSize, " 像素比对=", (pixelTried ? "已试" : "未试"));
+            }
         }
 
         if (role >= 0)
@@ -621,6 +635,15 @@ void CursorEngine::CaptureAndSend()
                     }
                     rebuiltFromFile = true;
                 }
+                else
+                {
+                    Logger::Get().Debug("[光标匹配] role=", role, " 重载尺寸不符 ", rw, "x", rh,
+                                        "，目标 ", expectedTierSize);
+                }
+            }
+            else
+            {
+                Logger::Get().Debug("[光标匹配] role=", role, " 重载失败（方案文件缺失或加载失败）");
             }
         }
     }
