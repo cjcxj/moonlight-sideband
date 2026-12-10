@@ -804,14 +804,6 @@ static void TestCursorSizeLogic()
     CHECK(NeedsResize(32, 32, 48));
     CHECK(!NeedsResize(48, 48, 48));
     CHECK(NeedsResize(32, 40, 32)); // 非正方形也视为不一致
-
-    // 热点按比例换算并夹在目标位图内
-    CHECK_EQ_INT(ScaleHotspot(6, 32, 48), 9);
-    CHECK_EQ_INT(ScaleHotspot(16, 32, 48), 24);
-    CHECK_EQ_INT(ScaleHotspot(0, 32, 96), 0);
-    CHECK_EQ_INT(ScaleHotspot(31, 32, 48), 46);
-    CHECK_EQ_INT(ScaleHotspot(31, 32, 32), 31);
-    CHECK_EQ_INT(ScaleHotspot(5, 0, 32), 0);
 }
 
 int main()

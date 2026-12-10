@@ -43,13 +43,4 @@ inline bool NeedsResize(int width, int height, int target)
     return width != target || height != target;
 }
 
-// 位图尺寸变化时按比例换算热点
-inline int ScaleHotspot(int hot, int fromSize, int toSize)
-{
-    if (fromSize <= 0 || toSize <= 0)
-        return 0;
-    const long long v = (long long)hot * toSize / fromSize;
-    return (int)std::clamp<long long>(v, 0, toSize - 1);
-}
-
 } // namespace CursorSize

@@ -242,20 +242,6 @@ std::wstring ReadSchemePath(const wchar_t *regName)
     RegCloseKey(key);
     return std::wstring(path);
 }
-
-// FNV-1a 64：角色匹配缓存用，防止 HCURSOR 句柄被系统复用后误判。
-uint64_t HashCursorPixels(const std::vector<uint32_t> &pixels)
-{
-    uint64_t h = 1469598103934665603ULL;
-    const uint8_t *p = (const uint8_t *)pixels.data();
-    const size_t bytes = pixels.size() * sizeof(uint32_t);
-    for (size_t i = 0; i < bytes; ++i)
-    {
-        h ^= p[i];
-        h *= 1099511628211ULL;
-    }
-    return h;
-}
 } // namespace
 
 UINT CursorEngine::GetCursorMonitorDPI()
@@ -330,9 +316,22 @@ CursorEngine::~CursorEngine()
     Gdiplus::GdiplusShutdown(m_token);
 }
 
-int CursorEngine::MatchSchemeRole(const std::vector<uint32_t> &curPixels, int nativeW, int nativeH,
-                                  int hotX, int hotY, int frameCount)
+int CursorEngine::MatchSchemeRole(HCURSOR cur, const std::vector<uint32_t> &curPixels,
+                                  int nativeW, int nativeH, int hotX, int hotY, int frameCount)
 {
+    // 1) 句柄直比（首选）：同一进程里系统光标的共享句柄与
+    //    LoadCursor(NULL, IDC_*) 返回的句柄完全一致（实测验证）。
+    //    注意：Windows 在非原生档位（如 150% 下的 48）合成共享光标位图时
+    //    可能与 .cur 里的同尺寸原图并非逐像素一致，所以像素比对不能当主判据。
+    for (int i = 0; i < kSchemeRoleCount; ++i)
+    {
+        HCURSOR shared = LoadCursorW(NULL, MAKEINTRESOURCEW(kSchemeRoles[i].builtinIdc));
+        if (shared && shared == cur)
+            return i;
+    }
+
+    // 2) 像素兜底：个别场景（应用用 LoadCursorFromFile 设了同名光标等）
+    //    句柄对不上，再按「像素+热点+帧数」识别。
     if (curPixels.empty())
         return -1;
 
@@ -446,45 +445,7 @@ void CursorEngine::ClearRoleCache()
             DestroyCursor(e.handle);
     m_roleCursors.clear();
     m_matchedHandle = NULL;
-    m_matchedHash = 0;
     m_matchedRole = -1;
-}
-
-bool CursorEngine::ScaleSheetToTarget(int frames, int frameW, int frameH,
-                                      int targetW, int targetH, int &ioHotX, int &ioHotY)
-{
-    if (frames <= 0 || frameW <= 0 || frameH <= 0 || targetW <= 0 || targetH <= 0)
-        return false;
-
-    std::vector<uint32_t> out((size_t)targetW * targetH * frames, 0);
-    bool okAll = true;
-    for (int f = 0; f < frames && okAll; ++f)
-    {
-        // 缓冲区是黑底合成后的预乘 alpha（A<<24 | 黑底RGB），用 PARGB 解释
-        // 做双三次缩放最正确，不会在边缘产生黑边/白边。
-        Gdiplus::Bitmap src(frameW, frameH, frameW * 4, PixelFormat32bppPARGB,
-                            (BYTE *)(m_rawPixels.data() + (size_t)f * frameW * frameH));
-        Gdiplus::Bitmap dst(targetW, targetH, targetW * 4, PixelFormat32bppPARGB,
-                            (BYTE *)(out.data() + (size_t)f * targetW * targetH));
-        Gdiplus::Graphics g(&dst);
-        g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
-        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-        if (g.DrawImage(&src, Gdiplus::Rect(0, 0, targetW, targetH)) != Gdiplus::Ok)
-            okAll = false;
-    }
-
-    if (!okAll)
-    {
-        // 缩放失败就维持原尺寸发送，总比发一张损坏的图强
-        Logger::Get().Warning("CursorEngine: 光标缩放失败，保持原始尺寸发送");
-        return false;
-    }
-
-    m_rawPixels.swap(out);
-    ioHotX = CursorSize::ScaleHotspot(ioHotX, frameW, targetW);
-    ioHotY = CursorSize::ScaleHotspot(ioHotY, frameH, targetH);
-    return true;
 }
 
 void CursorEngine::ResetAfterDisplayChange()
@@ -599,30 +560,31 @@ void CursorEngine::CaptureAndSend()
     int hotX = std::clamp(static_cast<int>(ii.xHotspot), 0, finalSizeW - 1);
     int hotY = std::clamp(static_cast<int>(ii.yHotspot), 0, finalSizeH - 1);
 
-    // 目标尺寸归一化，两种手段：
-    //   1) 当前光标是系统方案光标（Arrow/Wait/...）→ 从 .cur/.ani 按目标
-    //      尺寸重载：多分辨率文件按档位精确选取，与 Windows 实际显示一致；
-    //   2) 应用自绘光标（游戏准星等）无法重载 → 提取像素后高质量缩放。
+    // 目标尺寸归一化：当前光标是系统方案光标（Arrow/Wait/...）时，从
+    // .cur/.ani 按目标尺寸重载 —— 多分辨率文件按档位精确选取，与 Windows
+    // 实际显示一致；应用自绘光标识别不出角色，保持原样输出。
     HCURSOR drawCursor = ci.hCursor;
     bool rebuiltFromFile = false;
     bool needNormalize = CursorSize::NeedsResize(orgW, orgH, expectedTierSize);
 
     if (needNormalize)
     {
-        // 当前光标第 0 帧像素：用于角色匹配；句柄 + 像素哈希都一致才复用缓存，
-        // 防止系统复用句柄值后把新光标误认成旧角色。
-        std::vector<uint32_t> curPixels;
-        const bool havePixels = RenderCursorFramePixels(ci.hCursor, 0, orgW, orgH, curPixels);
-        const uint64_t curHash = havePixels ? HashCursorPixels(curPixels) : 0;
-
         int role = -1;
-        if (havePixels && m_matchedHandle == ci.hCursor && m_matchedHash == curHash)
+        if (m_matchedHandle == ci.hCursor)
             role = m_matchedRole;
-        else if (havePixels)
+        else
         {
-            role = MatchSchemeRole(curPixels, orgW, orgH, hotX, hotY, frames);
+            // 句柄直比不需要渲染；只有识别失败才渲染第 0 帧走像素兜底。
+            role = MatchSchemeRole(ci.hCursor, std::vector<uint32_t>(), orgW, orgH,
+                                   hotX, hotY, frames);
+            if (role < 0)
+            {
+                std::vector<uint32_t> curPixels;
+                if (RenderCursorFramePixels(ci.hCursor, 0, orgW, orgH, curPixels))
+                    role = MatchSchemeRole(ci.hCursor, curPixels, orgW, orgH,
+                                           hotX, hotY, frames);
+            }
             m_matchedHandle = ci.hCursor;
-            m_matchedHash = curHash;
             m_matchedRole = role;
         }
 
@@ -663,19 +625,11 @@ void CursorEngine::CaptureAndSend()
         }
     }
 
-    // 未匹配到系统方案（应用自绘光标，如游戏准星）：Windows 不会按屏幕 DPI
-    // 放大自定义光标，只受指针大小设置（base）影响 —— 因此以原生尺寸为基准
-    // 按 base/32 放大，而不是套 DPI 档位。默认 base=32 时保持原样输出，
-    // 避免把准星放大糊掉。宽高各自换算，兼容非正方形自定义光标。
-    int customTargetW = CursorSize::MagnifySize(orgW, GetTargetSize());
-    int customTargetH = CursorSize::MagnifySize(orgH, GetTargetSize());
-    bool scaleCustom = !rebuiltFromFile &&
-                       (orgW != customTargetW || orgH != customTargetH);
-
+    // 未识别出系统方案（应用自绘光标）时保持原样输出：Windows 显示自定义
+    // 光标就是它的位图尺寸，不做 DPI 档位放大，我们也不应擅自缩放。
     Logger::Get().Debug("[光标捕获] DPI:", currentDpi, "| 原始:", orgW, "x", orgH,
                         "| 目标:", expectedTierSize,
-                        rebuiltFromFile ? "| 已按方案文件重建"
-                                        : (scaleCustom ? "| 将高质量缩放" : ""));
+                        rebuiltFromFile ? "| 已按方案文件重建" : "");
 
     int sheetW = finalSizeW;
     int sheetH = finalSizeH * frames;
@@ -765,18 +719,6 @@ void CursorEngine::CaptureAndSend()
             if (isBorder)
                 rowOut[x] = 0xFF000000;
         }
-    }
-
-    // 非系统方案光标（应用自绘，如游戏准星）：无法从文件按档位重载，
-    // 按 base 目标尺寸做高质量缩放，热点同比例换算。
-    if (scaleCustom &&
-        ScaleSheetToTarget(frames, finalSizeW, finalSizeH, customTargetW, customTargetH,
-                           hotX, hotY))
-    {
-        finalSizeW = customTargetW;
-        finalSizeH = customTargetH;
-        sheetW = finalSizeW;
-        sheetH = finalSizeH * frames;
     }
 
     // CRC32

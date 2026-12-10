@@ -101,19 +101,13 @@ private:
     // 系统光标方案重载：切屏后 GetIconInfo 仍返回进程启动档位的位图，
     // 识别当前光标属于哪个方案角色（Arrow/Wait/...）后，按目标尺寸从
     // .cur/.ani 重载 —— Windows 的多分辨率文件能选出精确档位，无缩放锯齿。
-    // curPixels 为当前光标第 0 帧像素（调用方渲染一次，避免重复绘制）。
+    // 句柄直比优先（同一进程里 GetCursorInfo 的共享句柄 === LoadCursor(IDC_*)，
+    // 实测验证）；像素+热点+帧数比对仅作兜底（curPixels 由调用方按需渲染）。
     // 返回角色下标，-1 = 非系统方案光标（应用自绘）或识别失败。
-    int MatchSchemeRole(const std::vector<uint32_t> &curPixels, int nativeW, int nativeH,
-                        int hotX, int hotY, int frameCount);
+    int MatchSchemeRole(HCURSOR cur, const std::vector<uint32_t> &curPixels,
+                        int nativeW, int nativeH, int hotX, int hotY, int frameCount);
     HCURSOR GetRoleCursor(int role, int size);
     void ClearRoleCache();
-
-    // 未匹配到系统方案时的降级：对已提取的像素做高质量缩放（GDI+ 双三次），
-    // 保证尺寸正确、无明显锯齿；应用自绘光标无法从文件重载，只能走这里。
-    // 宽高分开给目标（自定义光标可能非正方形）；热点按各轴同比例换算。
-    // 返回 true = 缓冲区已换为新尺寸；false = 保持原尺寸（调用方不得改尺寸记录）。
-    bool ScaleSheetToTarget(int frames, int frameW, int frameH,
-                            int targetW, int targetH, int &ioHotX, int &ioHotY);
 
     struct RoleCursorEntry
     {
@@ -122,8 +116,7 @@ private:
         HCURSOR handle;
     };
     std::vector<RoleCursorEntry> m_roleCursors;
-    HCURSOR m_matchedHandle = NULL; // 方案角色匹配缓存（句柄 + 像素哈希防句柄复用误判）
-    uint64_t m_matchedHash = 0;
+    HCURSOR m_matchedHandle = NULL; // 方案角色匹配缓存（按当前光标句柄）
     int m_matchedRole = -1;
 };
 
