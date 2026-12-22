@@ -1,6 +1,7 @@
 #include "SidebandServer.hpp"
 #include "Logger.hpp"
 #include "Json.hpp"
+#include "TouchpadModule.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -408,13 +409,29 @@ void SidebandServer::DispatchCommandInner(SidebandSession &session,
             if (found)
                 session.SetSupportsMouseModeHint(mouseMode);
         }
+        // 动态查询已注册的 TouchpadModule 是否支持原生精密触控板
+        bool nativeTouchpad = false;
+        for (auto &module : m_modules)
+        {
+            if (auto *touchpad = dynamic_cast<TouchpadModule *>(module.get()))
+            {
+                nativeTouchpad = touchpad->IsSupported();
+                break;
+            }
+        }
+
         std::string resp = "{\"proto_ver\":" + std::to_string(PROTO_VERSION) +
-                           ",\"caps\":[\"cursor\",\"display\",\"audio\",\"caret_ext\",\"mouse_mode\"]"
-                           ",\"caret_ext\":true"
-                           ",\"mouse_mode\":true"
-                           ",\"auth_required_for\":[12,16,17,32,33,34]"
-                           ",\"authenticated\":" + std::string(session.IsAuthenticated() ? "true" : "false") +
-                           "}";
+                           ",\"caps\":[\"cursor\",\"display\",\"audio\",\"caret_ext\",\"mouse_mode\"";
+        if (nativeTouchpad)
+            resp += ",\"touchpad\"";
+        resp += "],\"caret_ext\":true"
+                ",\"mouse_mode\":true"
+                ",\"native_touchpad\":";
+        resp += nativeTouchpad ? "true" : "false";
+        resp += ",\"auth_required_for\":[12,16,17,32,33,34,40,41,42]"
+                ",\"authenticated\":" +
+                std::string(session.IsAuthenticated() ? "true" : "false") +
+                "}";
         std::vector<uint8_t> p(resp.begin(), resp.end());
         session.SendCommand(Cmd::HELLO, req_id, p);
         return;

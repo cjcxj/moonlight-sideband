@@ -13,10 +13,12 @@
 #include "Json.hpp"
 #include "SidebandProtocol.hpp"
 #include "MouseModeLogic.hpp"
+#include "TouchpadLogic.hpp"
 #include "cursor/CaretLogic.hpp"
 
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -769,6 +771,257 @@ static void TestMouseModeDebouncer()
     }
 }
 
+static void TestTouchpadLogicConstantsAndSizes()
+{
+    using namespace TouchpadLogic;
+    using namespace SidebandProtocol;
+
+    std::printf("触控板事件常量、PT_TOUCHPAD 标志与物理尺寸换算\n");
+
+    // 协议指令 ID
+    CHECK_EQ_INT(Cmd::TOUCHPAD_FRAME, 40);
+    CHECK_EQ_INT(Cmd::TOUCHPAD_CANCEL_ALL, 41);
+    CHECK_EQ_INT(Cmd::TOUCHPAD_SETTINGS_OPEN, 42);
+
+    // Moonlight 兼容事件常量
+    CHECK_EQ_INT(LI_TOUCH_EVENT_DOWN, 1);
+    CHECK_EQ_INT(LI_TOUCH_EVENT_UP, 2);
+    CHECK_EQ_INT(LI_TOUCH_EVENT_MOVE, 3);
+    CHECK_EQ_INT(LI_TOUCH_EVENT_HOVER, 4);
+    CHECK_EQ_INT(LI_TOUCH_EVENT_CANCEL, 5);
+    CHECK_EQ_INT(LI_TOUCH_EVENT_CANCEL_ALL, 6);
+    CHECK_EQ_INT(LI_TOUCH_EVENT_HOVER_LEAVE, 7);
+    CHECK_EQ_INT(LI_TOUCH_EVENT_BUTTON_ONLY, 8);
+
+    // Win32 PT_TOUCHPAD 标志常量（与 <windows.h> ABI 值锁定）
+    static_assert(POINTER_FLAG_INRANGE == 0x2u, "INRANGE");
+    static_assert(POINTER_FLAG_INCONTACT == 0x4u, "INCONTACT");
+    static_assert(POINTER_FLAG_FIRSTBUTTON == 0x10u, "FIRSTBUTTON");
+    static_assert(POINTER_FLAG_PRIMARY == 0x2000u, "PRIMARY");
+    static_assert(POINTER_FLAG_CONFIDENCE == 0x4000u, "CONFIDENCE");
+    static_assert(POINTER_FLAG_CANCELED == 0x8000u, "CANCELED");
+    static_assert(PT_TOUCHPAD_FLAG_ACTIVE == 0x4006u, "ACTIVE");
+    static_assert(PT_TOUCHPAD_FLAG_END == 0x4000u, "END");
+    static_assert(PT_TOUCHPAD_FLAG_CANCEL == 0xC000u, "CANCEL");
+    static_assert(PT_TOUCHPAD_FLAG_ACTIVE ==
+                      (POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CONFIDENCE),
+                  "ACTIVE combination");
+    static_assert(PT_TOUCHPAD_FLAG_CANCEL ==
+                      (POINTER_FLAG_CANCELED | POINTER_FLAG_CONFIDENCE),
+                  "CANCEL combination");
+
+    CHECK_EQ_INT(POINTER_FLAG_INRANGE, 0x2);
+    CHECK_EQ_INT(POINTER_FLAG_INCONTACT, 0x4);
+    CHECK_EQ_INT(POINTER_FLAG_FIRSTBUTTON, 0x10);
+    CHECK_EQ_INT(POINTER_FLAG_PRIMARY, 0x2000);
+    CHECK_EQ_INT(POINTER_FLAG_CONFIDENCE, 0x4000);
+    CHECK_EQ_INT(POINTER_FLAG_CANCELED, 0x8000);
+    CHECK_EQ_INT(PT_TOUCHPAD_FLAG_ACTIVE, 0x4006);
+    CHECK_EQ_INT(PT_TOUCHPAD_FLAG_END, 0x4000);
+    CHECK_EQ_INT(PT_TOUCHPAD_FLAG_CANCEL, 0xC000);
+
+    // 物理尺寸夹逼 40..200 mm；0 使用 fallback
+    CHECK_EQ_INT(ClampTouchpadSizeMm(0, 120), 120);
+    CHECK_EQ_INT(ClampTouchpadSizeMm(0, 70), 70);
+    CHECK_EQ_INT(ClampTouchpadSizeMm(39, 120), 40);
+    CHECK_EQ_INT(ClampTouchpadSizeMm(40, 120), 40);
+    CHECK_EQ_INT(ClampTouchpadSizeMm(150, 120), 150);
+    CHECK_EQ_INT(ClampTouchpadSizeMm(200, 120), 200);
+    CHECK_EQ_INT(ClampTouchpadSizeMm(201, 120), 200);
+    CHECK_EQ_INT(ClampTouchpadSizeMm(65535, 120), 200);
+    CHECK_EQ_INT(ClampTouchpadSizeMm(0, 0), 40);
+
+    // HIMETRIC：mm * 100，范围 4000..20000
+    CHECK_EQ_INT(MmToHimetric(0), 4000);
+    CHECK_EQ_INT(MmToHimetric(10), 4000);
+    CHECK_EQ_INT(MmToHimetric(40), 4000);
+    CHECK_EQ_INT(MmToHimetric(120), 12000);
+    CHECK_EQ_INT(MmToHimetric(200), 20000);
+    CHECK_EQ_INT(MmToHimetric(250), 20000);
+}
+
+namespace {
+
+struct TouchpadTestContact
+{
+    uint8_t eventType;
+    uint32_t pointerId;
+    float x;
+    float y;
+    float pressure;
+};
+
+void AppendU16LE(std::vector<uint8_t> &b, uint16_t v)
+{
+    b.push_back(static_cast<uint8_t>(v & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+}
+
+void AppendU32LE(std::vector<uint8_t> &b, uint32_t v)
+{
+    b.push_back(static_cast<uint8_t>(v & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    b.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+
+void AppendF32LE(std::vector<uint8_t> &b, float v)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    AppendU32LE(b, bits);
+}
+
+std::vector<uint8_t> BuildTouchpadFrameBytes(uint8_t count, uint8_t buttonState,
+                                             uint16_t widthMm, uint16_t heightMm,
+                                             uint16_t reserved,
+                                             const std::vector<TouchpadTestContact> &contacts)
+{
+    std::vector<uint8_t> b;
+    b.push_back(count);
+    b.push_back(buttonState);
+    AppendU16LE(b, widthMm);
+    AppendU16LE(b, heightMm);
+    AppendU16LE(b, reserved);
+    for (const TouchpadTestContact &c : contacts)
+    {
+        b.push_back(c.eventType);
+        b.push_back(0xAA); // pad[0]
+        b.push_back(0xBB); // pad[1]
+        b.push_back(0xCC); // pad[2]
+        AppendU32LE(b, c.pointerId);
+        AppendF32LE(b, c.x);
+        AppendF32LE(b, c.y);
+        AppendF32LE(b, c.pressure);
+    }
+    return b;
+}
+
+bool NearlyEqual(float a, float b)
+{
+    float diff = a - b;
+    if (diff < 0)
+        diff = -diff;
+    return diff < 1e-4f;
+}
+
+} // namespace
+
+static void TestTouchpadFrameParsing()
+{
+    using namespace TouchpadLogic;
+
+    std::printf("TOUCHPAD_FRAME 小端解析与校验\n");
+
+    // 0 触点合法帧
+    {
+        auto bytes = BuildTouchpadFrameBytes(0, 0, 120, 70, 0, {});
+        TouchpadFrame frame;
+        CHECK(ParseTouchpadFrame(bytes.data(), bytes.size(), frame));
+        CHECK_EQ_INT(frame.count, 0);
+        CHECK_EQ_INT(frame.buttonState, 0);
+        CHECK_EQ_INT(frame.widthMm, 120);
+        CHECK_EQ_INT(frame.heightMm, 70);
+        CHECK_EQ_INT(frame.reserved, 0);
+    }
+
+    // 1 触点合法帧（小端 header + contact 字段）
+    {
+        auto bytes = BuildTouchpadFrameBytes(
+            1, 1, 150, 90, 0xABCD,
+            {TouchpadTestContact{LI_TOUCH_EVENT_DOWN, 0x11223344u, 0.25f, 0.75f, 0.5f}});
+        CHECK_EQ_INT(bytes.size(), 8 + 20);
+        TouchpadFrame frame;
+        CHECK(ParseTouchpadFrame(bytes.data(), bytes.size(), frame));
+        CHECK_EQ_INT(frame.count, 1);
+        CHECK_EQ_INT(frame.buttonState, 1);
+        CHECK_EQ_INT(frame.widthMm, 150);
+        CHECK_EQ_INT(frame.heightMm, 90);
+        CHECK_EQ_INT(frame.reserved, 0xABCD);
+        CHECK_EQ_INT(frame.contacts[0].eventType, LI_TOUCH_EVENT_DOWN);
+        CHECK_EQ_INT(frame.contacts[0].pointerId, 0x11223344u);
+        CHECK(NearlyEqual(frame.contacts[0].x, 0.25f));
+        CHECK(NearlyEqual(frame.contacts[0].y, 0.75f));
+        CHECK(NearlyEqual(frame.contacts[0].pressure, 0.5f));
+    }
+
+    // 5 触点合法帧 + x/y/pressure 越界夹逼到 [0,1]
+    {
+        std::vector<TouchpadTestContact> contacts = {
+            {LI_TOUCH_EVENT_DOWN, 0u, -0.5f, 1.5f, 2.0f},
+            {LI_TOUCH_EVENT_MOVE, 1u, 0.0f, 0.0f, 0.0f},
+            {LI_TOUCH_EVENT_MOVE, 2u, 1.0f, 1.0f, 1.0f},
+            {LI_TOUCH_EVENT_HOVER, 3u, 0.5f, 0.25f, -1.0f},
+            {LI_TOUCH_EVENT_UP, 4u, 0.125f, 0.875f, 0.75f},
+        };
+        auto bytes = BuildTouchpadFrameBytes(5, 0, 200, 40, 0, contacts);
+        CHECK_EQ_INT(bytes.size(), 8 + 20 * 5);
+        TouchpadFrame frame;
+        CHECK(ParseTouchpadFrame(bytes.data(), bytes.size(), frame));
+        CHECK_EQ_INT(frame.count, 5);
+        CHECK_EQ_INT(frame.widthMm, 200);
+        CHECK_EQ_INT(frame.heightMm, 40);
+        CHECK_EQ_INT(frame.contacts[0].pointerId, 0u);
+        CHECK(NearlyEqual(frame.contacts[0].x, 0.0f));
+        CHECK(NearlyEqual(frame.contacts[0].y, 1.0f));
+        CHECK(NearlyEqual(frame.contacts[0].pressure, 1.0f));
+        CHECK_EQ_INT(frame.contacts[1].pointerId, 1u);
+        CHECK_EQ_INT(frame.contacts[4].eventType, LI_TOUCH_EVENT_UP);
+        CHECK_EQ_INT(frame.contacts[4].pointerId, 4u);
+        CHECK(NearlyEqual(frame.contacts[3].x, 0.5f));
+        CHECK(NearlyEqual(frame.contacts[3].y, 0.25f));
+        CHECK(NearlyEqual(frame.contacts[3].pressure, 0.0f));
+        CHECK(NearlyEqual(frame.contacts[4].pressure, 0.75f));
+    }
+
+    // 非法长度 / 超 5 触点
+    {
+        TouchpadFrame frame;
+        frame.count = 77;
+        auto bytes0 = BuildTouchpadFrameBytes(0, 0, 120, 70, 0, {});
+        CHECK(!ParseTouchpadFrame(nullptr, bytes0.size(), frame));
+        CHECK(!ParseTouchpadFrame(bytes0.data(), 0, frame));
+        CHECK(!ParseTouchpadFrame(bytes0.data(), 7, frame));
+        CHECK(!ParseTouchpadFrame(bytes0.data(), bytes0.size() - 1, frame));
+        // count=1 但缺少 contact 数据
+        auto oneHeader = BuildTouchpadFrameBytes(1, 0, 120, 70, 0, {});
+        CHECK(!ParseTouchpadFrame(oneHeader.data(), 8, frame));
+        CHECK(!ParseTouchpadFrame(oneHeader.data(), oneHeader.size(), frame));
+        // count=0 但多出 20 字节
+        auto extra = BuildTouchpadFrameBytes(0, 0, 120, 70, 0, {});
+        extra.insert(extra.end(), 20, 0);
+        CHECK(!ParseTouchpadFrame(extra.data(), extra.size(), frame));
+        // count=6 超过最大 5 触点
+        auto six = BuildTouchpadFrameBytes(6, 0, 120, 70, 0, {});
+        six.resize(8 + 20 * 6, 0);
+        CHECK(!ParseTouchpadFrame(six.data(), six.size(), frame));
+        // 失败不得改写 out
+        CHECK_EQ_INT(frame.count, 77);
+    }
+
+    // NaN / Inf 拒绝
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        TouchpadFrame frame;
+
+        auto badX = BuildTouchpadFrameBytes(
+            1, 0, 120, 70, 0,
+            {TouchpadTestContact{LI_TOUCH_EVENT_DOWN, 1u, nan, 0.5f, 0.5f}});
+        CHECK(!ParseTouchpadFrame(badX.data(), badX.size(), frame));
+
+        auto badY = BuildTouchpadFrameBytes(
+            1, 0, 120, 70, 0,
+            {TouchpadTestContact{LI_TOUCH_EVENT_DOWN, 1u, 0.5f, inf, 0.5f}});
+        CHECK(!ParseTouchpadFrame(badY.data(), badY.size(), frame));
+
+        auto badPressure = BuildTouchpadFrameBytes(
+            1, 0, 120, 70, 0,
+            {TouchpadTestContact{LI_TOUCH_EVENT_DOWN, 1u, 0.5f, 0.5f, -inf}});
+        CHECK(!ParseTouchpadFrame(badPressure.data(), badPressure.size(), frame));
+    }
+}
+
 int main()
 {
     std::printf("=== moonlight-sideband 单元测试 ===\n");
@@ -788,6 +1041,8 @@ int main()
     TestCandidateWindowRectValidation();
     TestMouseModeLogic();
     TestMouseModeDebouncer();
+    TestTouchpadLogicConstantsAndSizes();
+    TestTouchpadFrameParsing();
 
     std::printf("=== %d 项检查, %d 项失败 ===\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

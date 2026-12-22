@@ -6,6 +6,7 @@
  *   - DisplayModule: 显示器控制
  *   - AudioModule:   声音输出设备 / 音量 / 静音
  *   - MouseModeModule: 绝对/相对鼠标模式建议
+ *   - TouchpadModule: 屏幕原生精密触控板（PT_TOUCHPAD 合成指针注入）
  *   - 未来模块...
  *
  * 兼容性：与原 CursorMonitor.exe 二进制兼容，
@@ -53,6 +54,7 @@
 #include "modules/DisplayModule.hpp"
 #include "modules/AudioModule.hpp"
 #include "modules/MouseModeModule.hpp"
+#include "modules/TouchpadModule.hpp"
 
 namespace
 {
@@ -254,6 +256,8 @@ int main(int, char *[])
     server.RegisterModule(std::make_unique<DisplayModule>(server));
     server.RegisterModule(std::make_unique<AudioModule>(server));
     server.RegisterModule(std::move(mouseModeModule));
+    // 原生精密触控板：支持状态由 SidebandServer 在 HELLO 中动态查询本模块
+    server.RegisterModule(std::make_unique<TouchpadModule>());
     server.StartModules();
 
     // === 托盘图标 + 隐藏窗口（主线程跑消息循环）===

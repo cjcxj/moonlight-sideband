@@ -27,6 +27,7 @@ set(SOURCES
     modules/DisplayModule.cpp
     modules/AudioModule.cpp
     modules/MouseModeModule.cpp
+    modules/TouchpadModule.cpp
 )
 
 add_executable(moonlight_sideband ${SOURCES})
@@ -106,7 +107,10 @@ add_compile_definitions(
     _WINSOCK_DEPRECATED_NO_WARNINGS
     _WIN32_WINNT=0x0A00
     WINVER=0x0A00
-    NTDDI_VERSION=0x0A000000
+    # 0x0A000006 = NTDDI_WIN10_RS5 (1809)，用于解锁 winuser.h 中的
+    # HSYNTHETICPOINTERDEVICE / POINTER_TYPE_INFO / PT_TOUCHPAD 声明；
+    # CreateSyntheticPointerDevice2 仍通过 GetProcAddress 动态加载，兼容低版本系统启动。
+    NTDDI_VERSION=0x0A000006
 )
 
 # 输出目录

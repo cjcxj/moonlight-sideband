@@ -67,6 +67,14 @@ namespace Cmd {
     constexpr uint32_t AUDIO_OP_RESP     = 35;  // PC -> Android, 上述三条写指令的统一响应
     constexpr uint32_t AUDIO_STATE       = 36;  // PC -> Android (事件推送), JSON 同 LIST_RESP
 
+    // === 屏幕原生精密触控板（Android -> PC，均需令牌认证）===
+    // 小端二进制 8 + 20*N 字节（N = 0..5），格式见 TouchpadLogic.hpp
+    constexpr uint32_t TOUCHPAD_FRAME = 40;
+    // 空 payload，取消全部活跃触点
+    constexpr uint32_t TOUCHPAD_CANCEL_ALL = 41;
+    // 空 payload，打开 Windows 触控板设置；响应同 cmd_id=42，JSON {"ok":true} 或 {"ok":false,"error":"..."}
+    constexpr uint32_t TOUCHPAD_SETTINGS_OPEN = 42;
+
     // === Sunshine 配置 (阶段 3) ===
     constexpr uint32_t SUNSHINE_CONFIG_READ = 20;
     constexpr uint32_t SUNSHINE_CONFIG_RESP = 21;
