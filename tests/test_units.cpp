@@ -802,12 +802,15 @@ static void TestTouchpadLogicConstantsAndSizes()
     static_assert(POINTER_FLAG_CANCELED == 0x8000u, "CANCELED");
     static_assert(PT_TOUCHPAD_FLAG_ACTIVE == 0x4006u, "ACTIVE");
     static_assert(PT_TOUCHPAD_FLAG_END == 0x4000u, "END");
-    static_assert(PT_TOUCHPAD_FLAG_CANCEL == 0xC000u, "CANCEL");
+    static_assert(PT_TOUCHPAD_FLAG_REJECT == 0x0006u, "REJECT");
+    static_assert(PT_TOUCHPAD_FLAG_CANCEL == 0x8000u, "CANCEL");
     static_assert(PT_TOUCHPAD_FLAG_ACTIVE ==
                       (POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CONFIDENCE),
                   "ACTIVE combination");
-    static_assert(PT_TOUCHPAD_FLAG_CANCEL ==
-                      (POINTER_FLAG_CANCELED | POINTER_FLAG_CONFIDENCE),
+    static_assert(PT_TOUCHPAD_FLAG_REJECT ==
+                      (POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT),
+                  "REJECT combination");
+    static_assert(PT_TOUCHPAD_FLAG_CANCEL == POINTER_FLAG_CANCELED,
                   "CANCEL combination");
 
     CHECK_EQ_INT(POINTER_FLAG_INRANGE, 0x2);
@@ -818,7 +821,8 @@ static void TestTouchpadLogicConstantsAndSizes()
     CHECK_EQ_INT(POINTER_FLAG_CANCELED, 0x8000);
     CHECK_EQ_INT(PT_TOUCHPAD_FLAG_ACTIVE, 0x4006);
     CHECK_EQ_INT(PT_TOUCHPAD_FLAG_END, 0x4000);
-    CHECK_EQ_INT(PT_TOUCHPAD_FLAG_CANCEL, 0xC000);
+    CHECK_EQ_INT(PT_TOUCHPAD_FLAG_REJECT, 0x0006);
+    CHECK_EQ_INT(PT_TOUCHPAD_FLAG_CANCEL, 0x8000);
 
     // 物理尺寸夹逼 40..200 mm；0 使用 fallback
     CHECK_EQ_INT(ClampTouchpadSizeMm(0, 120), 120);

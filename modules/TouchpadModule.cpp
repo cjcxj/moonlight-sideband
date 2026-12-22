@@ -364,6 +364,22 @@ void TouchpadModule::ReleaseAllLocked(bool injectCancel)
 {
     if (m_activeSlots > 0 && m_device && injectCancel && m_injectInput)
     {
+        // 阶段 1（REJECT）：先声明活跃触点不可信（INRANGE|INCONTACT, CONFIDENCE=0），
+        // 中止 Windows PTP 的轻触/手势识别，确保后续 CANCEL_ALL 不被误判为多指轻触。
+        for (uint32_t i = 0; i < m_activeSlots; ++i)
+        {
+            if (m_slots[i].touchInfo.pointerInfo.pointerFlags == POINTER_FLAG_NONE)
+                continue;
+            const DWORD buttonFlags =
+                m_slots[i].touchInfo.pointerInfo.pointerFlags & kTouchpadButtonFlags;
+            m_slots[i].touchInfo.pointerInfo.pointerFlags =
+                buttonFlags | TouchpadLogic::PT_TOUCHPAD_FLAG_REJECT;
+            m_slots[i].touchInfo.touchMask = TOUCH_MASK_NONE;
+        }
+        UpdateTimestampsLocked();
+        m_injectInput(m_device, m_slots, m_activeSlots);
+
+        // 阶段 2（CANCEL）：注入 CANCELED（0x8000，不含 CONFIDENCE）抬起全部触点。
         for (uint32_t i = 0; i < m_activeSlots; ++i)
         {
             if (m_slots[i].touchInfo.pointerInfo.pointerFlags == POINTER_FLAG_NONE)
@@ -379,6 +395,19 @@ void TouchpadModule::ReleaseAllLocked(bool injectCancel)
         {
             Logger::Get().Warning("TouchpadModule: 取消全部活跃触点注入失败 err=",
                                   GetLastError());
+            // 回退 0x0000（POINTER_FLAG_NONE）重试一次
+            for (uint32_t i = 0; i < m_activeSlots; ++i)
+            {
+                if (m_slots[i].touchInfo.pointerInfo.pointerFlags == POINTER_FLAG_NONE)
+                    continue;
+                m_slots[i].touchInfo.pointerInfo.pointerFlags = POINTER_FLAG_NONE;
+            }
+            UpdateTimestampsLocked();
+            if (!m_injectInput(m_device, m_slots, m_activeSlots))
+            {
+                Logger::Get().Warning("TouchpadModule: 取消全部活跃触点回退注入失败 err=",
+                                      GetLastError());
+            }
         }
     }
 
